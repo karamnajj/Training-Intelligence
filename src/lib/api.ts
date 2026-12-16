@@ -444,37 +444,61 @@ export const api = {
     return { success: true, token: '', user: toAuthUser(cred.user, name), profile };
   },
 
-  async login(params: { email: string; password: string }): Promise<AuthResponse> {
+  /**
+   * Signs in. People from the previous version sign in with their old email + password the
+   * first time; their account is created here and their data moved across. Firebase needs
+   * passwords of 6+ characters, so if the old one is shorter this throws an error with
+   * code NEEDS_NEW_PASSWORD and the form asks for a new one (sent as newPassword).
+   */
+  async login(params: { email: string; password: string; newPassword?: string }): Promise<AuthResponse> {
     setGuestMode(false);
     const email = params.email.trim().toLowerCase();
     const password = params.password;
+    const newPassword = params.newPassword?.trim() || '';
     let cred;
     let createdFromOldAccount = false;
     try {
+      // A Firebase password is never shorter than 6, so skip the guaranteed failure.
+      if (password.length < 6) throw Object.assign(new Error('short'), { code: 'auth/invalid-credential' });
       cred = await signInWithEmailAndPassword(auth, email, password);
     } catch (err: any) {
       const notFound = ['auth/invalid-credential', 'auth/user-not-found', 'auth/wrong-password'].includes(err?.code);
       // First sign-in since the upgrade: if the previous version knows this email + password,
-      // create the Firebase account with the same password and bring the data across.
+      // create the account here and bring the data across.
       if (notFound && (await previousVersionAccepts(email, password))) {
+        let finalPassword = password;
+        if (password.length < 6) {
+          if (!newPassword) {
+            throw Object.assign(
+              new Error('Welcome back! We found your account and your data is safe. The upgraded app needs passwords of at least 6 characters, so please choose a new password below.'),
+              { code: 'NEEDS_NEW_PASSWORD' }
+            );
+          }
+          if (newPassword.length < 6) throw new Error('Your new password must be at least 6 characters long.');
+          finalPassword = newPassword;
+        }
         try {
-          cred = await createUserWithEmailAndPassword(auth, email, password);
+          cred = await createUserWithEmailAndPassword(auth, email, finalPassword);
           createdFromOldAccount = true;
         } catch (createErr: any) {
           if (createErr?.code === 'auth/email-already-in-use') {
-            throw new Error('Email or password is incorrect. (Your password may have been changed since the upgrade — use "Forgot password?".)');
+            throw new Error('Email or password is incorrect. Your account has already moved to the upgraded app, so use the password you chose then, or "Forgot password?".');
           }
           throw friendlyAuthError(createErr);
         }
+      } else if (password.length < 6) {
+        throw new Error('Email or password is incorrect.');
       } else {
         throw friendlyAuthError(err);
       }
     }
     await cloud.ensureAthleteAccount(cred.user.uid, email, formatAthleteName(cred.user.displayName, email)).catch(() => {});
+    // The old password is what unlocks the data on the previous version.
     transferFromPreviousVersion(password, createdFromOldAccount);
     const user = toAuthUser(cred.user);
     return { success: true, token: '', user, profile: { ...DEFAULT_USER_PROFILE, name: user.username } as UserProfile };
   },
+
 
   /** Signs in with Google (or completes a sign-in already done with signInWithGoogle). */
   async loginWithGoogle(_params?: { uid?: string; email?: string; displayName?: string }): Promise<AuthResponse> {

@@ -46,6 +46,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   // Form states
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [needsNewPassword, setNeedsNewPassword] = useState(false);
   const [username, setUsername] = useState('');
   const [primaryGoal, setPrimaryGoal] = useState<'hypertrophy' | 'strength' | 'endurance' | 'general_fitness'>('hypertrophy');
   const [experienceLevel, setExperienceLevel] = useState<'beginner' | 'intermediate' | 'advanced'>('intermediate');
@@ -75,7 +77,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setIsLoading(true);
 
     try {
-      const res = await api.login({ email: email.trim(), password: password.trim() });
+      const res = await api.login({ email: email.trim(), password: password.trim(), newPassword: needsNewPassword ? newPassword : undefined });
       const cleanAthleteName = formatAthleteName(res.user.username, res.user.email);
       setSuccessMessage(`Welcome back, ${cleanAthleteName}!`);
       setTimeout(() => {
@@ -83,6 +85,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         onClose();
       }, 500);
     } catch (err: any) {
+      if (err?.code === 'NEEDS_NEW_PASSWORD') {
+        setNeedsNewPassword(true);
+        setResetNotice(err.message);
+        return;
+      }
       setErrorMessage(err.message || 'Login failed. Please check your credentials.');
     } finally {
       setIsLoading(false);
@@ -292,7 +299,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     required
                     placeholder="athlete@domain.com"
                     value={email}
-                    onChange={e => setEmail(e.target.value)}
+                    onChange={e => { setEmail(e.target.value); setNeedsNewPassword(false); }}
                     className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-medium text-xs focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
@@ -323,6 +330,30 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   Forgot password?
                 </button>
               </div>
+
+              {needsNewPassword && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                    New Password (at least 6 characters)
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                    <input
+                      type="password"
+                      name="new_password"
+                      autoComplete="new-password"
+                      required
+                      minLength={6}
+                      autoFocus
+                      placeholder="Choose a new password"
+                      value={newPassword}
+                      onChange={e => setNewPassword(e.target.value)}
+                      className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-medium text-xs focus:ring-2 focus:ring-blue-500 outline-hidden"
+                    />
+                  </div>
+                </div>
+              )}
+
 
               <button
                 type="submit"
@@ -401,7 +432,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     required
                     placeholder="jordan@gym.com"
                     value={email}
-                    onChange={e => setEmail(e.target.value)}
+                    onChange={e => { setEmail(e.target.value); setNeedsNewPassword(false); }}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-medium text-xs focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
