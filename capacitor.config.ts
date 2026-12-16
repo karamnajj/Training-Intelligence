@@ -4,7 +4,7 @@ import { KeyboardResize } from '@capacitor/keyboard';
 const config: CapacitorConfig = {
   appId: 'app.trainingintelligence.fit',
   appName: 'Training Intelligence',
-  webDir: 'dist',
+  webDir: 'dist-mobile',
   server: {
     androidScheme: 'https',
   },
@@ -23,6 +23,9 @@ const config: CapacitorConfig = {
     Keyboard: {
       resize: KeyboardResize.Body,
       resizeOnFullScreen: true,
+    },
+    CapacitorHttp: {
+      enabled: true,
     },
   },
 };

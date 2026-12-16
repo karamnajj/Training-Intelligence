@@ -1,7 +1,7 @@
 {
 	"appId": "app.trainingintelligence.fit",
 	"appName": "Training Intelligence",
-	"webDir": "dist",
+	"webDir": "dist-mobile",
 	"server": {
 		"androidScheme": "https"
 	},
@@ -20,6 +20,9 @@
 		"Keyboard": {
 			"resize": "body",
 			"resizeOnFullScreen": true
+		},
+		"CapacitorHttp": {
+			"enabled": true
 		}
 	}
 }
