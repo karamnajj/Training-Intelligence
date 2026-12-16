@@ -12,13 +12,5 @@ services:
         sync: false
       - key: FIREBASE_PROJECT_ID
         value: booming-framework-1gxqk
-      - key: VITE_FIREBASE_API_KEY
-        sync: false
-      - key: VITE_FIREBASE_PROJECT_ID
-        sync: false
-      - key: VITE_FIREBASE_APP_ID
-        sync: false
-      - key: VITE_FIREBASE_AUTH_DOMAIN
-        sync: false
-      - key: VITE_FIREBASE_FIRESTORE_DATABASE_ID
-        sync: false
+      # The Firebase web config is bundled from firebase-applet-config.json.
+      # LEGACY_SERVER_URL defaults to the old AI Studio app; set it to "" once everyone has moved.
