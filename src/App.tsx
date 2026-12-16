@@ -10,23 +10,11 @@ import {
   AIWorkoutPlan,
   MuscleId
 } from './types';
-import { api } from './lib/api';
-import { storageVault, isGenuineWorkout, getDeletedWorkoutIds } from './lib/storageVault';
+import { api, isGuestMode, toAuthUser, GUEST_USER, GUEST_USER_ID } from './lib/api';
 import { calculateMuscleExposures, buildTrainingRadar, generateRecommendedWorkoutSession } from './lib/muscleMath';
+import { computePersonalRecords, sortWorkoutsNewestFirst } from './lib/personalRecords';
 import { EXERCISES_MAP, isBodyweightExercise } from './lib/exerciseDatabase';
-import { WORKOUT_TEMPLATES, DEFAULT_USER_PROFILE } from './lib/seedData';
-import {
-  auth,
-  subscribeToFirebaseAuth,
-  waitForFirebaseAuth,
-  signOutFromFirebase,
-  getWorkoutsFromFirestore,
-  subscribeToWorkoutsFromFirestore,
-  saveWorkoutToFirestore,
-  getTemplatesFromFirestore,
-  getUserProfileFromFirestore,
-  saveUserProfileToFirestore
-} from './lib/firebase';
+import { subscribeToFirebaseAuth } from './lib/firebase';
 import {
   getActiveWorkoutSession,
   clearActiveWorkoutSession,
@@ -36,12 +24,12 @@ import {
 } from './lib/activeWorkoutStorage';
 
 // Components
-import { Dashboard } from './components/dashboard/Dashboard';
-import { ActiveWorkout } from './components/workout/ActiveWorkout';
-import { AITrainer } from './components/ai/AITrainer';
-import { HistoryView } from './components/history/HistoryView';
-import { AnalyticsView } from './components/analytics/AnalyticsView';
-import { TemplatesView } from './components/templates/TemplatesView';
+const Dashboard = React.lazy(() => import('./components/dashboard/Dashboard').then(module => ({ default: module.Dashboard })));
+const ActiveWorkout = React.lazy(() => import('./components/workout/ActiveWorkout').then(module => ({ default: module.ActiveWorkout })));
+const AITrainer = React.lazy(() => import('./components/ai/AITrainer').then(module => ({ default: module.AITrainer })));
+const HistoryView = React.lazy(() => import('./components/history/HistoryView').then(module => ({ default: module.HistoryView })));
+const AnalyticsView = React.lazy(() => import('./components/analytics/AnalyticsView').then(module => ({ default: module.AnalyticsView })));
+const TemplatesView = React.lazy(() => import('./components/templates/TemplatesView').then(module => ({ default: module.TemplatesView })));
 import { ProfileModal } from './components/profile/ProfileModal';
 import { AuthModal } from './components/auth/AuthModal';
 import { WelcomeAuthView } from './components/auth/WelcomeAuthView';
@@ -90,13 +78,22 @@ export function App() {
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'signin' | 'signup' | 'switch'>('signin');
 
-  // Application Data States
+  // Application Data States (live from Firestore; PRs, muscles and radar are derived)
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [workouts, setWorkouts] = useState<Workout[]>([]);
   const [templates, setTemplates] = useState<WorkoutTemplate[]>([]);
-  const [personalRecords, setPersonalRecords] = useState<PersonalRecord[]>([]);
-  const [musclesData, setMusclesData] = useState<Record<MuscleId, MuscleExposureData> | null>(null);
-  const [radar, setRadar] = useState<TrainingRadar | null>(null);
+  const personalRecords = useMemo<PersonalRecord[]>(() => computePersonalRecords(workouts), [workouts]);
+  const musclesData = useMemo<Record<MuscleId, MuscleExposureData> | null>(
+    () => (currentUser ? calculateMuscleExposures(workouts, EXERCISES_MAP) : null),
+    [workouts, currentUser]
+  );
+  const radar = useMemo<TrainingRadar | null>(
+    () => (currentUser ? buildTrainingRadar(workouts, EXERCISES_MAP) : null),
+    [workouts, currentUser]
+  );
+  const [authReady, setAuthReady] = useState(false);
+  const [dataEpoch, setDataEpoch] = useState(0);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
   // Active workout staging state (restores saved workout data immediately on reload)
   const [activeWorkoutData, setActiveWorkoutData] = useState<Partial<Workout> | null>(() => {
@@ -117,147 +114,58 @@ export function App() {
   const [isDarkMode, setIsDarkMode] = useState(true);
   const [isLoading, setIsLoading] = useState(true);
 
-  // Load initial backend state with instant local vault restore
-  const loadData = async () => {
-    let savedUid = localStorage.getItem('training_intel_user_id');
+  // Re-attach the live data subscription (used after sign-in, restore, manual sync)
+  const loadData = useCallback(async () => {
+    setDataEpoch(e => e + 1);
+  }, []);
 
-    // If unauthenticated (no saved user id, or legacy dummy), do NOT auto-assign Karam!
-    if (!savedUid || savedUid === 'usr_athlete_local' || savedUid === 'usr_default') {
-      try {
-        const fbUser = await waitForFirebaseAuth(1200);
-        if (fbUser) {
-          savedUid = fbUser.uid;
-          const userEmail = fbUser.email || '';
-          api.setSession(savedUid, savedUid, userEmail);
-          localStorage.setItem('training_intel_user_id', savedUid);
-          if (userEmail) localStorage.setItem('training_intel_user_email', userEmail);
-        } else {
-          // Check backend /api/auth/me to see if a valid session exists
-          const authData = await api.getMe();
-          if (authData && authData.user) {
-            savedUid = authData.user.id;
-            api.setSession(api.getToken() || authData.user.id, authData.user.id, authData.user.email);
-            localStorage.setItem('training_intel_user_id', savedUid);
-            if (authData.user.email) localStorage.setItem('training_intel_user_email', authData.user.email);
-          } else {
-            // Truly unauthenticated session: keep isolated, show sign-in gate
-            setCurrentUser(null);
-            setProfile(null);
-            setWorkouts([]);
-            setTemplates([]);
-            setPersonalRecords([]);
-            setMusclesData(null);
-            setRadar(null);
-            setIsLoading(false);
-            return;
-          }
-        }
-      } catch {
+  // 1. Who is signed in? Firebase restores the session by itself on every launch.
+  useEffect(() => {
+    return subscribeToFirebaseAuth(fbUser => {
+      if (fbUser && !fbUser.isAnonymous) {
+        try { localStorage.removeItem('training_intel_guest_mode'); } catch {}
+        setCurrentUser(prev => (prev?.id === fbUser.uid ? prev : toAuthUser(fbUser)));
+      } else if (isGuestMode()) {
+        setCurrentUser(prev => (prev?.id === GUEST_USER_ID ? prev : GUEST_USER));
+      } else {
         setCurrentUser(null);
-        setProfile(null);
-        setWorkouts([]);
-        setTemplates([]);
-        setPersonalRecords([]);
-        setMusclesData(null);
-        setRadar(null);
-        setIsLoading(false);
-        return;
       }
-    }
+      setAuthReady(true);
+    });
+  }, []);
 
-    const activeUid = savedUid;
-    if (!activeUid) {
-      setIsLoading(false);
+  // 2. Stream that athlete's data (instant from the device cache, then live from the cloud)
+  useEffect(() => {
+    if (!currentUser) {
+      setProfile(null);
+      setWorkouts([]);
+      setTemplates([]);
+      setIsLoading(!authReady);
       return;
     }
-
-    // Phase 1: Instant Local Restore with Sanitization for the active user
-    try {
-      // Clean out any corrupted or template entries before loading
-      await storageVault.purgeInvalidWorkouts();
-
-      const [cachedUser, cachedProf, cachedW, cachedT, cachedPrs] = await Promise.all([
-        storageVault.getUser(),
-        storageVault.getProfile(),
-        storageVault.getWorkouts(),
-        storageVault.getTemplates(),
-        storageVault.getRecords()
-      ]);
-
-      const isGuest = activeUid === 'usr_guest_demo';
-
-      if (cachedUser && cachedUser.id === activeUid) {
-        const cleanName = formatAthleteName(cachedUser.username, cachedUser.email);
-        const resolvedUser = { ...cachedUser, username: cleanName };
-        setCurrentUser(resolvedUser);
-      } else {
-        const savedEmail = localStorage.getItem('training_intel_user_email') || (isGuest ? 'guest@trainingintel.demo' : '');
-        const savedName = localStorage.getItem('training_intel_user_name') || (isGuest ? 'Alex Vance (Guest)' : '');
-        const cleanName = formatAthleteName(savedName, savedEmail);
-        const autoUser: AuthUser = {
-          id: activeUid,
-          email: savedEmail,
-          username: cleanName,
-          createdAt: new Date().toISOString()
-        };
-        setCurrentUser(autoUser);
-        storageVault.saveUser(autoUser).catch(() => {});
+    setIsLoading(true);
+    const unsubscribe = api.subscribeToData({
+      onData: data => {
+        setWorkouts(data.workouts);
+        setTemplates(data.templates);
+        if (data.profile) setProfile(data.profile);
+        if (!data.loading) setIsLoading(false);
+      },
+      onError: err => {
+        setSyncNotice(`Live sync problem: ${err.message}. Your data on this device is safe.`);
+        setIsLoading(false);
       }
+    });
+    // Never leave the athlete on a spinner (e.g. first launch while offline)
+    const spinnerGuard = setTimeout(() => setIsLoading(false), 8000);
+    return () => {
+      clearTimeout(spinnerGuard);
+      unsubscribe();
+    };
+  }, [currentUser?.id, authReady, dataEpoch]);
 
-      if (cachedProf) {
-        const cleanProfName = formatAthleteName(cachedProf.name, cachedProf.id);
-        setProfile({ ...cachedProf, name: cleanProfName });
-      }
-      if (Array.isArray(cachedW)) {
-        setWorkouts(cachedW);
-        setMusclesData(calculateMuscleExposures(cachedW, EXERCISES_MAP));
-        setRadar(buildTrainingRadar(cachedW, EXERCISES_MAP));
-      }
-      if (Array.isArray(cachedT) && cachedT.length > 0) setTemplates(cachedT);
-      if (Array.isArray(cachedPrs) && cachedPrs.length > 0) setPersonalRecords(cachedPrs);
-    } catch (localErr) {
-      console.warn('[Vault] Instant local load notice:', localErr);
-    }
-
-    // Phase 2: Cloud / Backend Network Synchronization
-    try {
-      const authData = await api.getMe();
-
-      if (authData && authData.user) {
-        const cleanName = formatAthleteName(authData.user.username, authData.user.email);
-        const resolvedUser = { ...authData.user, username: cleanName };
-        setCurrentUser(resolvedUser);
-        if (authData.profile) {
-          const cleanProfName = formatAthleteName(authData.profile.name, authData.user.email);
-          setProfile({ ...authData.profile, name: cleanProfName });
-        }
-      }
-
-      const [p, w, t, pr, m, r] = await Promise.all([
-        api.getProfile(),
-        api.getWorkouts(),
-        api.getTemplates(),
-        api.getPersonalRecords(),
-        api.getMuscles(),
-        api.getRadar()
-      ]);
-
-      if (p) setProfile(p);
-      if (Array.isArray(w)) {
-        setWorkouts(w);
-        setMusclesData(calculateMuscleExposures(w, EXERCISES_MAP));
-        setRadar(buildTrainingRadar(w, EXERCISES_MAP));
-      }
-      if (t && t.length > 0) setTemplates(t);
-      if (Array.isArray(pr)) setPersonalRecords(pr);
-      if (m && (!w || w.length === 0)) setMusclesData(m);
-      if (r && (!w || w.length === 0)) setRadar(r);
-    } catch (err) {
-      console.warn('Network sync notice (local data preserved):', err);
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  // 3. Surface any save the cloud rejected instead of failing silently
+  useEffect(() => api.onSyncError(msg => setSyncNotice(msg)), []);
 
   // Native Capacitor Bridge initialization (Android back button, status bar, splash screen)
   useEffect(() => {
@@ -291,187 +199,6 @@ export function App() {
     });
   }, [showProfileModal, showMobileWorkoutMenu, showAuthModal, activeTab]);
 
-  useEffect(() => {
-    loadData();
-
-    // Re-sync whenever user returns to tab, unlocks mobile screen, or regains network
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        loadData();
-      }
-    };
-    const handleFocus = () => {
-      loadData();
-    };
-    const handleOnline = () => {
-      loadData();
-    };
-
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('focus', handleFocus);
-    window.addEventListener('online', handleOnline);
-
-    let unsubscribeRealtimeWorkouts: (() => void) | null = null;
-
-    // Continuous Firebase Auth sync to preserve user data across app reloads and republishes
-    const unsubscribe = subscribeToFirebaseAuth(async (fbUser) => {
-      // If user has switched to the Guest Demo account, do not overwrite the session with Firebase
-      const currentActiveId = localStorage.getItem('training_intel_user_id');
-      if (currentActiveId === 'usr_guest_demo') {
-        return;
-      }
-
-      if (fbUser) {
-        const uid = fbUser.uid;
-        const email = fbUser.email || '';
-        const username = formatAthleteName(fbUser.displayName, email);
-
-        api.setSession(uid, uid, email);
-
-        const authUser: AuthUser = {
-          id: uid,
-          email,
-          username,
-          createdAt: new Date().toISOString()
-        };
-
-        setCurrentUser(authUser);
-        storageVault.saveUser(authUser).catch(() => {});
-
-        // Attach live real-time subscription for instant cross-device sync
-        if (unsubscribeRealtimeWorkouts) {
-          unsubscribeRealtimeWorkouts();
-          unsubscribeRealtimeWorkouts = null;
-        }
-
-        unsubscribeRealtimeWorkouts = subscribeToWorkoutsFromFirestore(uid, async (realtimeWorkouts) => {
-          if (!Array.isArray(realtimeWorkouts)) return;
-          const delSet = getDeletedWorkoutIds();
-          const cleanWorkouts = realtimeWorkouts.filter(w => isGenuineWorkout(w) && !delSet.has(w.id));
-          cleanWorkouts.sort((a, b) => {
-            const tA = a.completedAt ? new Date(a.completedAt).getTime() : (a.startedAt ? new Date(a.startedAt).getTime() : 0);
-            const tB = b.completedAt ? new Date(b.completedAt).getTime() : (b.startedAt ? new Date(b.startedAt).getTime() : 0);
-            return tB - tA;
-          });
-
-          if (cleanWorkouts.length > 0) {
-            setWorkouts(cleanWorkouts);
-            setMusclesData(calculateMuscleExposures(cleanWorkouts, EXERCISES_MAP));
-            setRadar(buildTrainingRadar(cleanWorkouts, EXERCISES_MAP));
-            storageVault.saveWorkouts(cleanWorkouts).catch(() => {});
-            api.syncWorkouts(cleanWorkouts).catch(() => {});
-          }
-        });
-
-        // Fetch fresh Firestore data and sync
-        try {
-          const [cloudWorkouts, cloudTemplates, cloudProfile] = await Promise.all([
-            getWorkoutsFromFirestore(uid),
-            getTemplatesFromFirestore(uid),
-            getUserProfileFromFirestore(uid)
-          ]);
-
-          if (cloudProfile) {
-            const localProf = await storageVault.getProfile();
-            const cleanProfName = formatAthleteName(localProf?.name || cloudProfile.name, email);
-
-            // Compare update timestamps: do NOT let older cloudProfile overwrite newer local changes!
-            const cloudTime = cloudProfile.updatedAt ? new Date(cloudProfile.updatedAt).getTime() : 0;
-            const localTime = (localProf as any)?.updatedAt ? new Date((localProf as any).updatedAt).getTime() : 0;
-
-            let resolvedProf: UserProfile;
-            if (localProf && localTime > cloudTime) {
-              // Local is newer: preserve local and update cloud!
-              resolvedProf = {
-                ...DEFAULT_USER_PROFILE,
-                ...cloudProfile,
-                ...localProf,
-                name: cleanProfName
-              };
-              saveUserProfileToFirestore(uid, resolvedProf, email, cleanProfName).catch(() => {});
-            } else {
-              resolvedProf = {
-                ...DEFAULT_USER_PROFILE,
-                ...(localProf || {}),
-                ...cloudProfile,
-                name: cleanProfName
-              };
-            }
-            setProfile(resolvedProf);
-            storageVault.saveProfile(resolvedProf).catch(() => {});
-          } else {
-            const localProf = await storageVault.getProfile();
-            if (localProf) {
-              saveUserProfileToFirestore(uid, localProf, email, localProf.name).catch(() => {});
-            }
-          }
-
-          // Full bidirectional union between Firestore and local/server workouts
-          const currentVaultWorkouts = await storageVault.getWorkouts();
-          const delSet = getDeletedWorkoutIds();
-          const unifiedMap = new Map<string, Workout>();
-
-          for (const w of currentVaultWorkouts) {
-            if (w?.id && isGenuineWorkout(w) && !delSet.has(w.id)) unifiedMap.set(w.id, w);
-          }
-          if (Array.isArray(cloudWorkouts)) {
-            for (const cw of cloudWorkouts) {
-              if (cw?.id && isGenuineWorkout(cw) && !delSet.has(cw.id)) {
-                const exist = unifiedMap.get(cw.id);
-                if (!exist) {
-                  unifiedMap.set(cw.id, cw);
-                } else {
-                  const existSets = exist.totalSets || (exist.exercises ? exist.exercises.reduce((acc, e) => acc + (Array.isArray(e.sets) ? e.sets.length : (typeof e.sets === 'number' ? e.sets : 0)), 0) : 0);
-                  const cwSets = cw.totalSets || (cw.exercises ? cw.exercises.reduce((acc, e) => acc + (Array.isArray(e.sets) ? e.sets.length : (typeof e.sets === 'number' ? e.sets : 0)), 0) : 0);
-                  if (cwSets >= existSets || cw.completedAt) {
-                    unifiedMap.set(cw.id, { ...exist, ...cw });
-                  }
-                }
-              }
-            }
-          }
-
-          const unifiedWorkouts = Array.from(unifiedMap.values());
-          unifiedWorkouts.sort((a, b) => {
-            const tA = a.completedAt ? new Date(a.completedAt).getTime() : (a.startedAt ? new Date(a.startedAt).getTime() : 0);
-            const tB = b.completedAt ? new Date(b.completedAt).getTime() : (b.startedAt ? new Date(b.startedAt).getTime() : 0);
-            return tB - tA;
-          });
-
-          if (unifiedWorkouts.length > 0) {
-            await storageVault.saveWorkouts(unifiedWorkouts);
-            setWorkouts(unifiedWorkouts);
-            setMusclesData(calculateMuscleExposures(unifiedWorkouts, EXERCISES_MAP));
-            setRadar(buildTrainingRadar(unifiedWorkouts, EXERCISES_MAP));
-            api.syncWorkouts(unifiedWorkouts).catch(() => {});
-
-            // Auto-heal cloud: Upload any workouts missing in Firestore
-            const cloudIds = new Set((cloudWorkouts || []).map(w => w.id));
-            for (const uw of unifiedWorkouts) {
-              if (!cloudIds.has(uw.id)) {
-                saveWorkoutToFirestore(uid, uw).catch(() => {});
-              }
-            }
-          }
-
-          if (Array.isArray(cloudTemplates) && cloudTemplates.length > 0) {
-            setTemplates(cloudTemplates);
-            storageVault.saveTemplates(cloudTemplates).catch(() => {});
-          }
-        } catch (syncErr) {
-          console.warn('[Firebase] Background sync notice:', syncErr);
-        }
-      }
-    });
-
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('focus', handleFocus);
-      window.removeEventListener('online', handleOnline);
-      if (unsubscribeRealtimeWorkouts) unsubscribeRealtimeWorkouts();
-      unsubscribe();
-    };
-  }, []);
 
   // Google Analytics 4 (GA4) - Initialize tag on mount
   useEffect(() => {
@@ -674,37 +401,16 @@ export function App() {
     setActiveTab('workout');
   };
 
-  // Workout completion handler
+  // Workout completion handler. Saves never block the UI: the change is applied on this
+  // device immediately and uploaded in the background (with a local backup until confirmed).
   const handleFinishActiveWorkout = async (finishedWorkout: Workout) => {
-    const activeUserId = currentUser?.id || localStorage.getItem('training_intel_user_id') || '';
+    const activeUserId = currentUser?.id || '';
     if (activeUserId && !finishedWorkout.userId) {
       finishedWorkout.userId = activeUserId;
     }
-    storageVault.removeDeletedWorkoutId(finishedWorkout.id);
 
-    // 1. Gather all existing workouts from React state AND storage vault so nothing is ever dropped
-    const vaultWorkouts = await storageVault.getWorkouts().catch(() => []);
-    const delIds = new Set(storageVault.getDeletedWorkoutIds());
-    const initialMap = new Map<string, Workout>();
+    setWorkouts(prev => sortWorkoutsNewestFirst([finishedWorkout, ...prev.filter(w => w.id !== finishedWorkout.id)]));
 
-    for (const w of [...workouts, ...vaultWorkouts]) {
-      if (w && w.id && !delIds.has(w.id) && isGenuineWorkout(w)) {
-        initialMap.set(w.id, w);
-      }
-    }
-    initialMap.set(finishedWorkout.id, finishedWorkout);
-    const immediateList = Array.from(initialMap.values());
-    immediateList.sort((a, b) => {
-      const tA = a.completedAt ? new Date(a.completedAt).getTime() : (a.startedAt ? new Date(a.startedAt).getTime() : 0);
-      const tB = b.completedAt ? new Date(b.completedAt).getTime() : (b.startedAt ? new Date(b.startedAt).getTime() : 0);
-      return tB - tA;
-    });
-
-    setWorkouts(immediateList);
-    setMusclesData(calculateMuscleExposures(immediateList, EXERCISES_MAP));
-    setRadar(buildTrainingRadar(immediateList, EXERCISES_MAP));
-
-    // Send GA4 custom workout event
     trackWorkoutCompleted(
       finishedWorkout.name,
       finishedWorkout.totalVolumeKg || 0,
@@ -713,202 +419,48 @@ export function App() {
     );
 
     try {
-      const res = await api.saveWorkout(finishedWorkout);
-      const saved = res.workout || finishedWorkout;
-      
-      const map = new Map<string, Workout>();
-      for (const w of immediateList) {
-        if (w && w.id && !delIds.has(w.id) && isGenuineWorkout(w)) map.set(w.id, w);
-      }
-      if (res.workouts && Array.isArray(res.workouts)) {
-        for (const w of res.workouts) {
-          if (w && w.id && !delIds.has(w.id) && isGenuineWorkout(w)) map.set(w.id, w);
-        }
-      }
-      map.set(saved.id, saved);
-      const updatedList = Array.from(map.values());
-      updatedList.sort((a, b) => {
-        const tA = a.completedAt ? new Date(a.completedAt).getTime() : (a.startedAt ? new Date(a.startedAt).getTime() : 0);
-        const tB = b.completedAt ? new Date(b.completedAt).getTime() : (b.startedAt ? new Date(b.startedAt).getTime() : 0);
-        return tB - tA;
-      });
-      
-      setWorkouts(updatedList);
-
-      // Refresh recalculated muscles, radar, and PRs
-      if (res.muscles) {
-        setMusclesData(res.muscles);
-      } else {
-        setMusclesData(calculateMuscleExposures(updatedList, EXERCISES_MAP));
-      }
-
-      if (res.radar) {
-        setRadar(res.radar);
-      } else {
-        setRadar(buildTrainingRadar(updatedList, EXERCISES_MAP));
-      }
-
-      if (res.personalRecords) {
-        setPersonalRecords(res.personalRecords);
-      } else {
-        const prs = await api.getPersonalRecords();
-        setPersonalRecords(prs);
-      }
-
-      // Synchronize full list with server
-      api.syncWorkouts(updatedList).catch(() => {});
-    } catch (err) {
-      console.error('Notice saving finished workout to server:', err);
-    } finally {
+      await api.saveWorkout(finishedWorkout);
       clearActiveWorkoutSession();
       setPersistedSession(null);
       setActiveWorkoutData(null);
       setActiveTab('history');
+    } catch (err: any) {
+      // Keep the in-progress session so nothing is lost; tell the athlete why.
+      console.error('Could not save finished workout:', err);
+      setSyncNotice(`Couldn't save this workout: ${err?.message || 'unknown error'}. It is still open — please try finishing it again.`);
     }
   };
 
   const handleUpdateWorkout = async (updatedWorkout: Workout) => {
-    // 1. Optimistic update
-    const immediateList = workouts.map(w => w.id === updatedWorkout.id ? updatedWorkout : w);
-    setWorkouts(immediateList);
-    setMusclesData(calculateMuscleExposures(immediateList, EXERCISES_MAP));
-    setRadar(buildTrainingRadar(immediateList, EXERCISES_MAP));
-
+    setWorkouts(prev => prev.map(w => (w.id === updatedWorkout.id ? updatedWorkout : w)));
     try {
-      const res = await api.saveWorkout(updatedWorkout);
-      const saved = res.workout || updatedWorkout;
-      const updatedList = res.workouts || immediateList;
-      setWorkouts(updatedList);
-
-      if (res.muscles) {
-        setMusclesData(res.muscles);
-      } else {
-        setMusclesData(calculateMuscleExposures(updatedList, EXERCISES_MAP));
-      }
-
-      if (res.radar) {
-        setRadar(res.radar);
-      } else {
-        setRadar(buildTrainingRadar(updatedList, EXERCISES_MAP));
-      }
-
-      if (res.personalRecords) {
-        setPersonalRecords(res.personalRecords);
-      } else {
-        const prs = await api.getPersonalRecords();
-        setPersonalRecords(prs);
-      }
-
-      // Automatically sync updated list with server and cloud
-      api.syncWorkouts(updatedList).catch(() => {});
-    } catch (err) {
-      console.error('Error updating workout:', err);
-    }
-  };
-
-  const handleRestoreHistory = async () => {
-    setIsLoading(true);
-    try {
-      const res = await api.restoreWorkouts();
-      if (res.workouts) {
-        setWorkouts(res.workouts);
-        if (res.personalRecords) setPersonalRecords(res.personalRecords);
-        if (res.muscles) setMusclesData(res.muscles);
-        if (res.radar) setRadar(res.radar);
-      }
-    } catch (err) {
-      console.warn('Failed to call restoreWorkouts endpoint:', err);
-      try {
-        const fallback = await api.getWorkouts();
-        setWorkouts(fallback);
-      } catch {
-        // keep current
-      }
-    } finally {
-      setIsLoading(false);
+      await api.saveWorkout(updatedWorkout);
+    } catch (err: any) {
+      setSyncNotice(`Couldn't update workout: ${err?.message || 'unknown error'}`);
     }
   };
 
   const handleManualSyncData = async () => {
-    try {
-      await loadData();
-      const fresh = await api.getWorkouts();
-      if (Array.isArray(fresh) && fresh.length > 0) {
-        setWorkouts(fresh);
-        setMusclesData(calculateMuscleExposures(fresh, EXERCISES_MAP));
-        setRadar(buildTrainingRadar(fresh, EXERCISES_MAP));
-      }
-    } catch (err) {
-      console.warn('Manual sync notice:', err);
-    }
+    const res = await api.syncAllData().catch((err: any) => ({ success: false, message: err?.message }));
+    if (!res.success && res.message) setSyncNotice(res.message);
+    await loadData();
   };
 
   const handleDeleteWorkout = async (id: string) => {
-    // 1. Instant persistent tombstone and optimistic state update
-    storageVault.addDeletedWorkoutId(id);
-    await storageVault.deleteWorkout(id);
-    const remaining = workouts.filter(w => w.id !== id);
-    setWorkouts(remaining);
-    setMusclesData(calculateMuscleExposures(remaining, EXERCISES_MAP));
-    setRadar(buildTrainingRadar(remaining, EXERCISES_MAP));
-
+    setWorkouts(prev => prev.filter(w => w.id !== id));
     try {
-      const res = await api.deleteWorkout(id);
-      const serverRemaining = res.workouts ? res.workouts.filter(w => w.id !== id) : remaining;
-      setWorkouts(serverRemaining);
-
-      if (res.muscles) {
-        setMusclesData(res.muscles);
-      } else {
-        setMusclesData(calculateMuscleExposures(serverRemaining, EXERCISES_MAP));
-      }
-
-      if (res.radar) {
-        setRadar(res.radar);
-      } else {
-        setRadar(buildTrainingRadar(serverRemaining, EXERCISES_MAP));
-      }
-
-      if (res.personalRecords) {
-        setPersonalRecords(res.personalRecords);
-      } else {
-        const prs = await api.getPersonalRecords();
-        setPersonalRecords(prs);
-      }
-    } catch (err) {
-      console.error('Error deleting workout:', err);
+      await api.deleteWorkout(id);
+    } catch (err: any) {
+      setSyncNotice(`Couldn't delete workout: ${err?.message || 'unknown error'}`);
     }
   };
 
   const handleClearAllWorkouts = async () => {
-    setIsLoading(true);
     setWorkouts([]);
-    setMusclesData(calculateMuscleExposures([], EXERCISES_MAP));
-    setRadar(buildTrainingRadar([], EXERCISES_MAP));
-    setPersonalRecords([]);
-
     try {
       await api.clearAllWorkouts();
-    } catch (err) {
-      console.error('Error clearing all workouts:', err);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handlePurgeInvalidWorkouts = async () => {
-    setIsLoading(true);
-    try {
-      const res = await api.purgeInvalidWorkouts();
-      if (res.workouts) {
-        setWorkouts(res.workouts);
-        setMusclesData(res.muscles || calculateMuscleExposures(res.workouts, EXERCISES_MAP));
-        setRadar(res.radar || buildTrainingRadar(res.workouts, EXERCISES_MAP));
-      }
-    } catch (err) {
-      console.error('Error purging invalid workouts:', err);
-    } finally {
-      setIsLoading(false);
+    } catch (err: any) {
+      setSyncNotice(`Couldn't clear history: ${err?.message || 'unknown error'}`);
     }
   };
 
@@ -916,8 +468,8 @@ export function App() {
     try {
       const saved = await api.saveTemplate(template);
       setTemplates(prev => [...prev.filter(t => t.id !== saved.id), saved]);
-    } catch (err) {
-      console.error(err);
+    } catch (err: any) {
+      setSyncNotice(`Couldn't save template: ${err?.message || 'unknown error'}`);
     }
   };
 
@@ -925,8 +477,8 @@ export function App() {
     try {
       await api.deleteTemplate(id);
       setTemplates(prev => prev.filter(t => t.id !== id));
-    } catch (err) {
-      console.error(err);
+    } catch (err: any) {
+      setSyncNotice(`Couldn't delete template: ${err?.message || 'unknown error'}`);
     }
   };
 
@@ -936,92 +488,59 @@ export function App() {
         setCurrentPalette(updated.themePalette as ThemePaletteId);
         applyThemePalette(updated.themePalette as ThemePaletteId);
       }
-      const payload: Partial<UserProfile> = {
-        ...updated,
-        updatedAt: new Date().toISOString()
-      };
-      const p = await api.updateProfile(payload);
+      const p = await api.updateProfile({ ...updated, updatedAt: new Date().toISOString() });
       setProfile(p);
-      await storageVault.saveProfile(p);
       if (updated.name && currentUser) {
-        const updatedUser = { ...currentUser, username: updated.name };
-        setCurrentUser(updatedUser);
-        storageVault.saveUser(updatedUser).catch(() => {});
+        setCurrentUser({ ...currentUser, username: updated.name });
       }
-    } catch (err) {
-      console.error(err);
+    } catch (err: any) {
+      setSyncNotice(`Couldn't save profile: ${err?.message || 'unknown error'}`);
     }
   };
 
   const handleResetData = async (mode: 'seed' | 'empty') => {
-    setIsLoading(true);
     try {
       await api.resetData(mode);
-      await loadData();
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setIsLoading(false);
+    } catch (err: any) {
+      setSyncNotice(`Couldn't reset data: ${err?.message || 'unknown error'}`);
     }
   };
 
   const handleAuthSuccess = async (user: AuthUser, userProf: UserProfile) => {
     const cleanUserName = formatAthleteName(user.username, user.email);
-    const cleanProfName = formatAthleteName(userProf.name, user.email);
-    const resolvedUser = { ...user, username: cleanUserName };
-    const resolvedProf = { ...userProf, name: cleanProfName };
-    setCurrentUser(resolvedUser);
-    setProfile(resolvedProf);
-    try {
-      localStorage.setItem('training_intel_user_id', user.id);
-      localStorage.setItem('training_intel_user_email', user.email);
-      localStorage.setItem('training_intel_user_name', cleanUserName);
-    } catch {}
-    await Promise.all([
-      storageVault.saveUser(resolvedUser),
-      storageVault.saveProfile(resolvedProf)
-    ]);
-    setIsLoading(true);
-    await loadData();
+    setCurrentUser({ ...user, username: cleanUserName });
+    setProfile({ ...userProf, name: formatAthleteName(userProf.name, user.email) });
   };
 
   const handleLogout = async () => {
-    try {
-      await signOutFromFirebase();
-    } catch (err) {
-      console.warn('Firebase signout warning:', err);
-    }
     await api.logout();
-    localStorage.removeItem('training_intel_user_id');
-    localStorage.removeItem('training_intel_user_email');
-    localStorage.removeItem('training_intel_user_name');
     setCurrentUser(null);
     setProfile(null);
     setWorkouts([]);
     setTemplates([]);
-    setPersonalRecords([]);
-    setMusclesData(null);
-    setRadar(null);
   };
+
 
   // If in active workout mode, display full-screen ActiveWorkout screen
   if (activeTab === 'workout') {
     return (
-      <ActiveWorkout
-        initialWorkout={activeWorkoutData || undefined}
-        previousWorkouts={workouts}
-        onFinishWorkout={handleFinishActiveWorkout}
-        onCancelWorkout={() => {
-          clearActiveWorkoutSession();
-          setPersistedSession(null);
-          setActiveWorkoutData(null);
-          setActiveTab('dashboard');
-        }}
-        onMinimize={() => {
-          setPersistedSession(getActiveWorkoutSession());
-          setActiveTab('dashboard');
-        }}
-      />
+      <React.Suspense fallback={<div className="min-h-screen flex items-center justify-center text-slate-500">Loading workout…</div>}>
+        <ActiveWorkout
+          initialWorkout={activeWorkoutData || undefined}
+          previousWorkouts={workouts}
+          onFinishWorkout={handleFinishActiveWorkout}
+          onCancelWorkout={() => {
+            clearActiveWorkoutSession();
+            setPersistedSession(null);
+            setActiveWorkoutData(null);
+            setActiveTab('dashboard');
+          }}
+          onMinimize={() => {
+            setPersistedSession(getActiveWorkoutSession());
+            setActiveTab('dashboard');
+          }}
+        />
+      </React.Suspense>
     );
   }
 
@@ -1029,12 +548,7 @@ export function App() {
   if (!isLoading && !currentUser) {
     return (
       <WelcomeAuthView
-        onAuthSuccess={async (user, userProf) => {
-          setCurrentUser(user);
-          setProfile(userProf);
-          setIsLoading(true);
-          await loadData();
-        }}
+        onAuthSuccess={handleAuthSuccess}
         isDarkMode={isDarkMode}
         onToggleTheme={() => setIsDarkMode(!isDarkMode)}
       />
@@ -1212,6 +726,14 @@ export function App() {
 
       {/* Main Responsive Body Container */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-8 pb-28 md:pb-8">
+        {syncNotice && (
+          <div role="alert" className="mb-4 p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/50 text-xs text-amber-800 dark:text-amber-200 flex items-start justify-between gap-3">
+            <span>{syncNotice}</span>
+            <button onClick={() => setSyncNotice(null)} className="shrink-0 font-bold" aria-label="Dismiss">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
         {isLoading || !profile || !musclesData || !radar ? (
           <div className="flex flex-col items-center justify-center py-24 space-y-4 text-center">
             <Sparkles className="w-10 h-10 text-blue-500 animate-spin" />
@@ -1223,7 +745,7 @@ export function App() {
             </p>
           </div>
         ) : (
-          <>
+          <React.Suspense fallback={<div className="flex items-center justify-center py-24 text-sm text-slate-500">Loading section…</div>}>
             {activeTab === 'dashboard' && (
               <Dashboard
                 radar={radar}
@@ -1306,7 +828,7 @@ export function App() {
                 onDeleteTemplate={handleDeleteTemplate}
               />
             )}
-          </>
+          </React.Suspense>
         )}
       </main>
 
@@ -1537,7 +1059,7 @@ export function App() {
           onResetData={handleResetData}
           onReloadData={loadData}
           onClose={() => setShowProfileModal(false)}
-          isGuest={currentUser?.id === 'usr_guest_demo' || currentUser?.email === 'guest@trainingintel.demo'}
+          isGuest={currentUser?.id === GUEST_USER_ID}
         />
       )}
 

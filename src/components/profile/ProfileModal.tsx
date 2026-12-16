@@ -2,7 +2,7 @@ import React, { useState, useRef, useMemo } from 'react';
 import { UserProfile, MuscleId } from '../../types';
 import { MUSCLE_CATALOG } from '../../lib/muscleMath';
 import { api } from '../../lib/api';
-import { auth, signInWithGoogle, saveWorkoutToFirestore } from '../../lib/firebase';
+import { auth } from '../../lib/firebase';
 import { storageVault } from '../../lib/storageVault';
 import { THEME_PALETTES, ThemePaletteId, getSavedThemePalette, applyThemePalette } from '../../lib/theme';
 import { nativeHaptics } from '../../lib/nativeBridge';
@@ -120,16 +120,16 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const handleForceSync = async () => {
     try {
       setIsSyncing(true);
-      setVaultStatusMsg('Synchronizing local vault with server database...');
+      setVaultStatusMsg('Confirming every change has reached the cloud...');
       const res = await api.syncAllData();
       if (res.success) {
-        setVaultStatusMsg('Everything in sync. 100% of workouts and records are verified.');
+        setVaultStatusMsg(res.message || 'Everything is saved to the cloud.');
         if (onReloadData) {
           onReloadData();
         }
         setTimeout(() => setVaultStatusMsg(null), 4000);
       } else {
-        setVaultStatusMsg('Sync completed locally.');
+        setVaultStatusMsg(res.message || 'Saved on this device. It will upload when you are back online.');
       }
     } catch (err: any) {
       setVaultStatusMsg(`Sync note: ${err.message || 'Completed'}`);

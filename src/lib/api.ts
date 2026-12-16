@@ -1,116 +1,317 @@
+/**
+ * App data + account API.
+ *
+ * - Accounts: Firebase Authentication (email/password, Google, anonymous for the guest demo).
+ * - Data: Firestore (see cloudStore.ts) — one source of truth, cached on the device.
+ * - Server: only used for the AI coach, authenticated with a verified Firebase ID token.
+ *
+ * Guest demo data lives in memory only and is never written to the cloud.
+ */
 import {
   Workout,
   WorkoutTemplate,
   UserProfile,
   PersonalRecord,
-  MuscleExposureData,
-  TrainingRadar,
   Exercise,
   AIWorkoutPlan,
   MuscleId,
   AuthResponse,
   AuthUser,
-  TrainingDataArchive,
   AIMessage
 } from '../types';
-import { EXERCISE_DATABASE, EXERCISES_MAP } from './exerciseDatabase';
-import { DEFAULT_USER_PROFILE, WORKOUT_TEMPLATES } from './seedData';
-import { calculateMuscleExposures, buildTrainingRadar } from './muscleMath';
-import { storageVault, isGenuineWorkout, getDeletedWorkoutIds, addDeletedWorkoutIds, removeDeletedWorkoutId } from './storageVault';
 import {
-  auth,
-  saveWorkoutToFirestore,
-  deleteWorkoutFromFirestore,
-  getWorkoutsFromFirestore,
-  clearAllWorkoutsFromFirestore,
-  purgeInvalidWorkoutsFromFirestore,
-  saveTemplateToFirestore,
-  getTemplatesFromFirestore,
-  savePersonalRecordToFirestore,
-  getPersonalRecordsFromFirestore,
-  saveUserProfileToFirestore,
-  getUserProfileFromFirestore,
-  signOutFromFirebase,
-  waitForFirebaseAuth
-} from './firebase';
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signInAnonymously,
+  sendPasswordResetEmail,
+  updateProfile as updateFirebaseProfile,
+  User as FirebaseUser
+} from 'firebase/auth';
+import { waitForPendingWrites } from 'firebase/firestore';
+import { Capacitor } from '@capacitor/core';
+import { EXERCISE_DATABASE } from './exerciseDatabase';
+import {
+  DEFAULT_USER_PROFILE,
+  WORKOUT_TEMPLATES,
+  getGuestShowcaseWorkouts
+} from './seedData';
+import { storageVault, isGenuineWorkout } from './storageVault';
+import { auth, db, signInWithGoogle, signOutFromFirebase } from './firebase';
+import * as cloud from './cloudStore';
+import { computePersonalRecords, sortWorkoutsNewestFirst } from './personalRecords';
+import { formatAthleteName } from './nameUtils';
 
-const BASE_URL = '/api';
-const TOKEN_STORAGE_KEY = 'training_intel_token';
+const configuredApiBase = import.meta.env.VITE_API_BASE_URL?.trim();
+const BASE_URL = (configuredApiBase || (Capacitor.isNativePlatform()
+  ? 'https://training-intelligence.ai.studio/api'
+  : '/api')).replace(/\/+$/, '');
+
+const GUEST_FLAG_KEY = 'training_intel_guest_mode';
+export const GUEST_USER_ID = 'usr_guest_demo';
+
+// ---------------------------------------------------------------------------
+// Session helpers
+// ---------------------------------------------------------------------------
+
+export interface AthleteData {
+  workouts: Workout[];
+  templates: WorkoutTemplate[];
+  profile: UserProfile | null;
+  /** true until the first snapshot from the server (or cache) has arrived */
+  loading: boolean;
+}
+
+export interface AthleteDataHandlers {
+  onData: (data: AthleteData) => void;
+  onError?: (err: Error) => void;
+}
+
+function realUser(): FirebaseUser | null {
+  const u = auth.currentUser;
+  return u && !u.isAnonymous ? u : null;
+}
+
+function requireUid(): string {
+  const u = realUser();
+  if (!u) throw new Error('You are signed out. Please sign in again.');
+  return u.uid;
+}
+
+export function isGuestMode(): boolean {
+  try {
+    return localStorage.getItem(GUEST_FLAG_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function setGuestMode(on: boolean) {
+  try {
+    if (on) localStorage.setItem(GUEST_FLAG_KEY, '1');
+    else localStorage.removeItem(GUEST_FLAG_KEY);
+  } catch {}
+}
+
+export function toAuthUser(u: FirebaseUser, fallbackName?: string): AuthUser {
+  const email = u.email || '';
+  return {
+    id: u.uid,
+    email,
+    username: formatAthleteName(fallbackName || u.displayName, email),
+    createdAt: u.metadata.creationTime ? new Date(u.metadata.creationTime).toISOString() : new Date().toISOString(),
+    avatarUrl: u.photoURL || undefined
+  };
+}
+
+export const GUEST_USER: AuthUser = {
+  id: GUEST_USER_ID,
+  email: 'guest@trainingintel.demo',
+  username: 'Alex Vance (Guest)',
+  createdAt: new Date().toISOString()
+};
+
+const GUEST_PROFILE: UserProfile = {
+  ...DEFAULT_USER_PROFILE,
+  id: `prof_${GUEST_USER_ID}`,
+  name: 'Alex Vance (Guest Reviewer)',
+  experienceLevel: 'intermediate',
+  primaryGoal: 'hypertrophy',
+  trainingDaysPerWeek: 4,
+  focusMuscles: ['latissimus_dorsi', 'chest_upper', 'chest_mid', 'hamstrings']
+} as UserProfile;
+
+/** Turns Firebase error codes into messages a person can act on. */
+function friendlyAuthError(err: any): Error {
+  const code: string = err?.code || '';
+  const map: Record<string, string> = {
+    'auth/invalid-credential':
+      'Email or password is incorrect. If you created your account before the December 2026 upgrade, use "Forgot password?" or create the account again with the same email — your workouts on this device will be carried over.',
+    'auth/wrong-password': 'Email or password is incorrect.',
+    'auth/user-not-found':
+      'No account with this email yet. If you signed up before the December 2026 upgrade, create the account again with the same email — your workouts on this device will be carried over.',
+    'auth/email-already-in-use': 'An account with this email already exists. Please sign in instead.',
+    'auth/invalid-email': 'Please enter a valid email address.',
+    'auth/weak-password': 'Password must be at least 6 characters long.',
+    'auth/too-many-requests': 'Too many attempts. Please wait a few minutes and try again.',
+    'auth/network-request-failed': 'No internet connection. Please check your connection and try again.',
+    'auth/popup-closed-by-user': 'Google sign-in was closed before it finished.',
+    'auth/popup-blocked': 'Your browser blocked the Google sign-in window. Please allow pop-ups and try again.',
+    'auth/operation-not-allowed': 'This sign-in method is not enabled yet. (Enable it in Firebase Console → Authentication → Sign-in method.)',
+    'auth/admin-restricted-operation': 'Guest mode needs Anonymous sign-in enabled in Firebase Console.'
+  };
+  return new Error(map[code] || err?.message || 'Something went wrong. Please try again.');
+}
+
+// ---------------------------------------------------------------------------
+// Guest demo store (in memory, per tab)
+// ---------------------------------------------------------------------------
+
+const guest = {
+  workouts: [] as Workout[],
+  templates: [] as WorkoutTemplate[],
+  profile: GUEST_PROFILE,
+  chat: [] as AIMessage[],
+  listeners: new Set<(d: AthleteData) => void>(),
+  reset() {
+    this.workouts = sortWorkoutsNewestFirst(
+      getGuestShowcaseWorkouts(new Date()).map(w => ({ ...w, userId: GUEST_USER_ID }))
+    );
+    this.templates = WORKOUT_TEMPLATES.map(t => ({ ...t, userId: GUEST_USER_ID }));
+    this.profile = GUEST_PROFILE;
+    this.emit();
+  },
+  emit() {
+    const data: AthleteData = {
+      workouts: this.workouts,
+      templates: this.templates,
+      profile: this.profile,
+      loading: false
+    };
+    latest = { ...latest, ...data, username: GUEST_USER.username };
+    this.listeners.forEach(l => l(data));
+  }
+};
+
+// ---------------------------------------------------------------------------
+// Background writes: the UI never waits on the network. Firestore applies each change
+// to the on-device copy at once; if the cloud later rejects it, listeners are told.
+// ---------------------------------------------------------------------------
+
+type SyncErrorListener = (message: string) => void;
+const syncErrorListeners = new Set<SyncErrorListener>();
+
+function background(p: Promise<unknown>, what: string): void {
+  p.catch(err => {
+    console.error(`[Sync] ${what} failed:`, err);
+    const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    const msg = err?.code === 'permission-denied'
+      ? `Couldn't save ${what}: the cloud refused the change. Please sign out and back in.`
+      : offline
+        ? `${what} is saved on this device and will upload when you're back online.`
+        : `Couldn't save ${what}: ${err?.message || 'unknown error'}`;
+    syncErrorListeners.forEach(l => l(msg));
+  });
+}
+
+// Finished workouts are also kept in localStorage until the cloud confirms them, so a
+// rejected or interrupted save can always be retried and never silently lost.
+const PENDING_KEY = 'training_intel_pending_workouts_v2';
+
+function readPending(): Record<string, Workout> {
+  try {
+    return JSON.parse(localStorage.getItem(PENDING_KEY) || '{}') || {};
+  } catch {
+    return {};
+  }
+}
+
+function writePending(map: Record<string, Workout>) {
+  try {
+    if (Object.keys(map).length === 0) localStorage.removeItem(PENDING_KEY);
+    else localStorage.setItem(PENDING_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+function cloudSaveWorkout(uid: string, workout: Workout): Promise<Workout> {
+  const key = `${uid}:${workout.id}`;
+  writePending({ ...readPending(), [key]: workout });
+  return cloud.saveWorkout(uid, workout).then(saved => {
+    const pending = readPending();
+    delete pending[key];
+    writePending(pending);
+    return saved;
+  });
+}
+
+function retryPendingWorkouts(uid: string) {
+  const pending = readPending();
+  for (const [key, w] of Object.entries(pending)) {
+    if (key.startsWith(`${uid}:`)) background(cloudSaveWorkout(uid, w), `workout "${w.name}"`);
+  }
+}
+
+// Latest known data, used to give the AI coach context and to build backups.
+let latest: AthleteData & { username: string } = {
+  workouts: [],
+  templates: [],
+  profile: null,
+  loading: true,
+  username: 'Athlete'
+};
+
+// ---------------------------------------------------------------------------
+// Network helper for the AI server (verified token, timeout, retries)
+// ---------------------------------------------------------------------------
+
+async function callServer<T>(path: string, body: unknown, opts: { timeoutMs?: number; retries?: number } = {}): Promise<T> {
+  const { timeoutMs = 60_000, retries = 2 } = opts;
+  const user = auth.currentUser;
+  if (!user) throw new Error('Please sign in to use the AI coach.');
+
+  let lastErr: any;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const token = await user.getIdToken(attempt > 0);
+      const res = await fetch(`${BASE_URL}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(body),
+        signal: controller.signal
+      });
+      const text = await res.text();
+      let data: any = null;
+      try {
+        data = text ? JSON.parse(text) : null;
+      } catch {
+        throw Object.assign(new Error(`The AI server sent an unexpected response (HTTP ${res.status}).`), {
+          retryable: res.status >= 500
+        });
+      }
+      if (res.ok) return data as T;
+      const retryable = res.status >= 500 || res.status === 401;
+      throw Object.assign(new Error(data?.error || `AI request failed (HTTP ${res.status}).`), { retryable });
+    } catch (err: any) {
+      lastErr = err?.name === 'AbortError' ? Object.assign(new Error('The AI coach took too long to answer. Please try again.'), { retryable: true }) : err;
+      const networkError = err instanceof TypeError; // fetch failed (offline, DNS, CORS)
+      if (attempt < retries && (networkError || lastErr?.retryable)) {
+        await new Promise(r => setTimeout(r, 800 * 2 ** attempt));
+        continue;
+      }
+      break;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  if (lastErr instanceof TypeError) throw new Error('Could not reach the AI coach. Check your internet connection.');
+  throw lastErr;
+}
+
+/** Compact snapshot of the athlete's training that the server feeds into the AI prompt. */
+function aiContext() {
+  const cutoff = Date.now() - 120 * 24 * 60 * 60 * 1000;
+  const recent = latest.workouts.filter(w => {
+    const t = new Date(w.completedAt || w.startedAt || 0).getTime();
+    return t >= cutoff;
+  });
+  const workouts = (recent.length >= 10 ? recent : latest.workouts.slice(0, 10)).slice(0, 150);
+  return {
+    username: latest.profile?.name || latest.username,
+    profile: latest.profile || DEFAULT_USER_PROFILE,
+    workouts,
+    totalWorkouts: latest.workouts.length,
+    personalRecords: computePersonalRecords(latest.workouts)
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Public API
+// ---------------------------------------------------------------------------
 
 export const api = {
-  // Token & session management
-  getToken(): string | null {
-    try {
-      return localStorage.getItem(TOKEN_STORAGE_KEY);
-    } catch {
-      return null;
-    }
-  },
+  // ----- Accounts ---------------------------------------------------------
 
-  setToken(token: string | null) {
-    try {
-      if (token) {
-        localStorage.setItem(TOKEN_STORAGE_KEY, token);
-      } else {
-        localStorage.removeItem(TOKEN_STORAGE_KEY);
-      }
-    } catch (e) {
-      console.error('Failed to set token:', e);
-    }
-  },
-
-  setSession(token: string | null, userId?: string, email?: string, username?: string) {
-    this.setToken(token);
-    try {
-      if (userId) localStorage.setItem('training_intel_user_id', userId);
-      if (email) localStorage.setItem('training_intel_user_email', email);
-      if (username) localStorage.setItem('training_intel_user_name', username);
-    } catch {}
-  },
-
-  getHeaders(customHeaders: Record<string, string> = {}): Record<string, string> {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'Cache-Control': 'no-cache, no-store',
-      'Pragma': 'no-cache',
-      ...customHeaders
-    };
-    const token = this.getToken();
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
-    }
-    try {
-      const uid = localStorage.getItem('training_intel_user_id');
-      const email = localStorage.getItem('training_intel_user_email');
-      if (uid) headers['x-user-id'] = uid;
-      if (email) headers['x-user-email'] = email;
-    } catch {}
-    return headers;
-  },
-
-  // Auth & Account API
-  async loginWithGoogle(params: { uid: string; email: string; displayName?: string }): Promise<AuthResponse> {
-    const res = await fetch(`${BASE_URL}/auth/google`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params)
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: 'Google login failed' }));
-      throw new Error(err.error || 'Google login failed');
-    }
-    const data: AuthResponse = await res.json();
-    if (data.token) {
-      this.setSession(data.token, data.user?.id, data.user?.email, data.user?.username);
-    }
-    if (data.user) {
-      await storageVault.saveUser(data.user);
-    }
-    if (data.profile) {
-      await storageVault.saveProfile(data.profile);
-    }
-    return data;
-  },
   async register(params: {
     email: string;
     username: string;
@@ -120,956 +321,322 @@ export const api = {
     trainingDaysPerWeek?: number;
     weightUnit?: 'kg' | 'lbs';
   }): Promise<AuthResponse> {
-    const res = await fetch(`${BASE_URL}/auth/register`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params)
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: 'Registration failed' }));
-      throw new Error(err.error || 'Registration failed');
+    setGuestMode(false);
+    const email = params.email.trim().toLowerCase();
+    const name = formatAthleteName(params.username, email);
+    let cred;
+    try {
+      cred = await createUserWithEmailAndPassword(auth, email, params.password);
+    } catch (err) {
+      throw friendlyAuthError(err);
     }
-    const data: AuthResponse = await res.json();
-    if (data.token) {
-      this.setSession(data.token, data.user?.id, data.user?.email, data.user?.username);
-    }
-    if (data.user) {
-      storageVault.saveUser(data.user).catch(() => {});
-    }
-    if (data.profile) {
-      storageVault.saveProfile(data.profile).catch(() => {});
-    }
-    return data;
+    await updateFirebaseProfile(cred.user, { displayName: name }).catch(() => {});
+    const initial: Partial<UserProfile> = {
+      primaryGoal: (params.primaryGoal || 'hypertrophy') as any,
+      experienceLevel: (params.experienceLevel || 'intermediate') as any,
+      trainingDaysPerWeek: params.trainingDaysPerWeek || 4,
+      weightUnit: params.weightUnit || 'kg',
+      preferredUnit: params.weightUnit || 'kg'
+    };
+    await cloud.ensureAthleteAccount(cred.user.uid, email, name, initial);
+    const profile = { ...DEFAULT_USER_PROFILE, ...initial, id: `prof_${cred.user.uid}`, name } as UserProfile;
+    return { success: true, token: '', user: toAuthUser(cred.user, name), profile };
   },
 
   async login(params: { email: string; password: string }): Promise<AuthResponse> {
-    const res = await fetch(`${BASE_URL}/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params)
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: 'Login failed' }));
-      throw new Error(err.error || 'Invalid credentials');
-    }
-    const data: AuthResponse = await res.json();
-    if (data.token) {
-      this.setSession(data.token, data.user?.id, data.user?.email, data.user?.username);
-    }
-    if (data.user) {
-      storageVault.saveUser(data.user).catch(() => {});
-    }
-    if (data.profile) {
-      storageVault.saveProfile(data.profile).catch(() => {});
-    }
-    return data;
-  },
-
-  async loginAsGuest(): Promise<AuthResponse> {
-    const res = await fetch(`${BASE_URL}/auth/guest`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' }
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: 'Guest login failed' }));
-      throw new Error(err.error || 'Guest login failed');
-    }
-    const data: AuthResponse = await res.json();
+    setGuestMode(false);
+    let cred;
     try {
-      await signOutFromFirebase();
-    } catch {}
-    if (data.token) {
-      this.setSession(data.token, data.user?.id, data.user?.email);
+      cred = await signInWithEmailAndPassword(auth, params.email.trim().toLowerCase(), params.password);
+    } catch (err) {
+      throw friendlyAuthError(err);
     }
-    if (data.user) {
-      localStorage.setItem('training_intel_user_name', data.user.username);
-      await storageVault.saveUser(data.user);
-    }
-    if (data.profile) {
-      await storageVault.saveProfile(data.profile);
-    }
-    return data;
+    const user = toAuthUser(cred.user);
+    return { success: true, token: '', user, profile: { ...DEFAULT_USER_PROFILE, name: user.username } as UserProfile };
   },
 
-  async getMe(): Promise<{ success: boolean; user: AuthUser; profile: UserProfile } | null> {
-    try {
-      const res = await fetch(`${BASE_URL}/auth/me`, {
-        headers: this.getHeaders()
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data && data.user) {
-          try {
-            if (data.token) this.setToken(data.token);
-            if (data.user.id) localStorage.setItem('training_intel_user_id', data.user.id);
-            if (data.user.email) localStorage.setItem('training_intel_user_email', data.user.email);
-            if (Array.isArray(data.deletedWorkoutIds) && data.deletedWorkoutIds.length > 0) {
-              addDeletedWorkoutIds(data.deletedWorkoutIds);
-            }
-            storageVault.saveUser(data.user).catch(() => {});
-            if (data.profile) storageVault.saveProfile(data.profile).catch(() => {});
-          } catch {}
-          return data;
-        }
-      }
-    } catch {
-      // Offline / server restart failover
-    }
-
-    // Resilient local vault recovery: Only if an active user ID exists in local storage
-    const storedUid = typeof window !== 'undefined' ? localStorage.getItem('training_intel_user_id') : null;
-    if (!storedUid) {
-      return null;
-    }
-    const localUser = await storageVault.getUser();
-    if (localUser && localUser.id && (localUser.id === storedUid || localUser.id.startsWith(storedUid))) {
-      const localProfile = await storageVault.getProfile() || {
-        id: `prof_${localUser.id}`,
-        name: localUser.username || 'Athlete',
-        experienceLevel: 'intermediate',
-        primaryGoal: 'hypertrophy',
-        trainingDaysPerWeek: 4,
-        preferredDurationMinutes: 60,
-        availableEquipment: ['barbell', 'dumbbell', 'cable', 'machine', 'bodyweight'],
-        weightUnit: 'kg',
-        preferredUnit: 'kg',
-        focusMuscles: ['latissimus_dorsi', 'chest_upper', 'chest_mid', 'quadriceps']
-      };
-      return {
-        success: true,
-        user: localUser,
-        profile: localProfile
-      };
-    }
-
-    return null;
-  },
-
-  async getUsersList(): Promise<Array<{
-    id: string;
-    email: string;
-    username: string;
-    primaryGoal: string;
-    experienceLevel: string;
-    workoutCount: number;
-    templateCount: number;
-    createdAt: string;
-  }>> {
-    try {
-      const res = await fetch(`${BASE_URL}/auth/users`);
-      if (!res.ok) return [];
-      return await res.json();
-    } catch {
-      return [];
-    }
-  },
-
-  async switchAccount(userId: string): Promise<AuthResponse> {
-    const res = await fetch(`${BASE_URL}/auth/switch`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId })
-    });
-    if (!res.ok) throw new Error('Failed to switch user account');
-    const data: AuthResponse = await res.json();
-    if (userId === 'usr_guest_demo') {
+  /** Signs in with Google (or completes a sign-in already done with signInWithGoogle). */
+  async loginWithGoogle(_params?: { uid?: string; email?: string; displayName?: string }): Promise<AuthResponse> {
+    setGuestMode(false);
+    let u = realUser();
+    if (!u) {
       try {
-        await signOutFromFirebase();
-      } catch {}
+        u = await signInWithGoogle();
+      } catch (err) {
+        throw friendlyAuthError(err);
+      }
     }
-    if (data.token) {
-      this.setSession(data.token, data.user?.id, data.user?.email);
+    const user = toAuthUser(u);
+    await cloud.ensureAthleteAccount(u.uid, user.email, user.username).catch(() => {});
+    return { success: true, token: '', user, profile: { ...DEFAULT_USER_PROFILE, name: user.username } as UserProfile };
+  },
+
+  /**
+   * Guest demo. Signs in anonymously so the AI coach still works (server needs a verified
+   * token); if anonymous sign-in is disabled the demo still runs, just without the AI.
+   */
+  async loginAsGuest(): Promise<AuthResponse> {
+    if (realUser()) await signOutFromFirebase().catch(() => {});
+    setGuestMode(true);
+    guest.reset();
+    if (!auth.currentUser) {
+      await signInAnonymously(auth).catch(err => console.warn('[Auth] Anonymous sign-in unavailable:', err?.code || err));
     }
-    if (data.user) {
-      localStorage.setItem('training_intel_user_name', data.user.username);
-      await storageVault.saveUser(data.user);
+    return { success: true, token: '', user: GUEST_USER, profile: GUEST_PROFILE };
+  },
+
+  async sendPasswordReset(email: string): Promise<void> {
+    const clean = email.trim().toLowerCase();
+    if (!clean) throw new Error('Enter your email address first.');
+    try {
+      await sendPasswordResetEmail(auth, clean);
+    } catch (err: any) {
+      // Don't reveal whether an account exists for this email
+      if (err?.code === 'auth/user-not-found') return;
+      throw friendlyAuthError(err);
     }
-    if (data.profile) {
-      await storageVault.saveProfile(data.profile);
-    }
-    return data;
   },
 
   async logout(): Promise<void> {
-    const currentUid = (() => {
-      try {
-        return localStorage.getItem('training_intel_user_id') || undefined;
-      } catch {
-        return undefined;
-      }
-    })();
-    try {
-      await fetch(`${BASE_URL}/auth/logout`, {
-        method: 'POST',
-        headers: this.getHeaders()
-      });
-    } catch {}
-
-    try {
-      await signOutFromFirebase();
-    } catch {}
-
-    this.setToken(null);
-    try {
-      localStorage.removeItem('training_intel_user_id');
-      localStorage.removeItem('training_intel_user_email');
-      localStorage.removeItem('training_intel_user_name');
-    } catch {}
-    if (currentUid) {
-      await storageVault.clearUserCache(currentUid);
+    setGuestMode(false);
+    guest.listeners.clear();
+    latest = { workouts: [], templates: [], profile: null, loading: true, username: 'Athlete' };
+    const u = auth.currentUser;
+    if (u?.isAnonymous) {
+      await u.delete().catch(() => signOutFromFirebase().catch(() => {}));
+    } else {
+      await signOutFromFirebase().catch(() => {});
     }
   },
 
-  // Profile
-  async getProfile(): Promise<UserProfile> {
-    const vaulted = await storageVault.getProfile();
-    try {
-      const res = await fetch(`${BASE_URL}/profile`, {
-        headers: this.getHeaders()
-      });
-      if (res.ok) {
-        const p: UserProfile = await res.json();
-        if (p && p.id) {
-          const vaultTime = (vaulted as any)?.updatedAt ? new Date((vaulted as any).updatedAt).getTime() : 0;
-          const serverTime = (p as any)?.updatedAt ? new Date((p as any).updatedAt).getTime() : 0;
-          const merged: UserProfile = vaultTime > serverTime && vaulted
-            ? { ...DEFAULT_USER_PROFILE, ...p, ...vaulted }
-            : { ...DEFAULT_USER_PROFILE, ...(vaulted || {}), ...p };
-
-          await storageVault.saveProfile(merged);
-          if (auth.currentUser) {
-            saveUserProfileToFirestore(auth.currentUser.uid, merged, auth.currentUser.email || '', merged.name).catch(() => {});
-          }
-          return merged;
-        }
-      }
-    } catch {}
-
-    if (vaulted && vaulted.id) return vaulted;
-    return DEFAULT_USER_PROFILE;
+  /** Called with a human-readable message whenever a background save fails. */
+  onSyncError(listener: SyncErrorListener): () => void {
+    syncErrorListeners.add(listener);
+    return () => syncErrorListeners.delete(listener);
   },
 
-  async updateProfile(profile: Partial<UserProfile>): Promise<UserProfile> {
-    const existing = (await storageVault.getProfile()) || DEFAULT_USER_PROFILE;
-    const nowIso = new Date().toISOString();
-    const merged: UserProfile = {
-      ...existing,
-      ...profile,
-      id: existing.id || `prof_${Date.now()}`,
-      updatedAt: nowIso
+  // ----- Live data ---------------------------------------------------------
+
+  /**
+   * Streams the athlete's data. Firestore serves the on-device copy first (instant, offline),
+   * then live updates from any device. Returns an unsubscribe function.
+   */
+  subscribeToData(handlers: AthleteDataHandlers): () => void {
+    if (isGuestMode()) {
+      if (guest.workouts.length === 0) guest.reset();
+      guest.listeners.add(handlers.onData);
+      handlers.onData({ workouts: guest.workouts, templates: guest.templates, profile: guest.profile, loading: false });
+      return () => guest.listeners.delete(handlers.onData);
+    }
+
+    const u = realUser();
+    if (!u) return () => {};
+    const uid = u.uid;
+    const email = u.email || '';
+    const state: AthleteData = { workouts: [], templates: [], profile: null, loading: true };
+    let gotWorkouts = false;
+    let gotAccount = false;
+
+    const push = () => {
+      state.loading = !(gotWorkouts && gotAccount);
+      latest = { ...state, username: state.profile?.name || formatAthleteName(u.displayName, email) };
+      handlers.onData({ ...state });
     };
 
-    // 1. Immediately persist to storageVault so local edits are never lost
-    await storageVault.saveProfile(merged);
-
-    // 2. Persist to Firebase Firestore if athlete is authenticated
-    if (auth.currentUser) {
-      try {
-        await saveUserProfileToFirestore(
-          auth.currentUser.uid,
-          merged,
-          auth.currentUser.email || '',
-          merged.name
-        );
-      } catch (fbErr) {
-        console.warn('[Firebase] Profile cloud sync notice:', fbErr);
+    const unsub = cloud.subscribeToAthleteData(uid, {
+      onWorkouts: workouts => {
+        gotWorkouts = true;
+        state.workouts = workouts;
+        push();
+      },
+      onTemplates: templates => {
+        state.templates = templates.length > 0 ? templates : WORKOUT_TEMPLATES;
+        push();
+      },
+      onAccount: account => {
+        gotAccount = true;
+        state.profile = account?.profile
+          ? { ...account.profile, name: formatAthleteName(account.profile.name || account.username, email) }
+          : { ...DEFAULT_USER_PROFILE, id: `prof_${uid}`, name: formatAthleteName(u.displayName, email) } as UserProfile;
+        push();
+      },
+      onError: err => {
+        console.error('[Firestore] Live sync error:', err);
+        handlers.onError?.(err);
       }
-    }
-
-    // 3. Persist to server backend storage with the complete merged profile
-    try {
-      const res = await fetch(`${BASE_URL}/profile`, {
-        method: 'POST',
-        headers: this.getHeaders(),
-        body: JSON.stringify(merged)
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.profile) {
-          const finalProfile: UserProfile = {
-            ...merged,
-            ...data.profile,
-            updatedAt: nowIso
-          };
-          await storageVault.saveProfile(finalProfile);
-          if (auth.currentUser) {
-            saveUserProfileToFirestore(
-              auth.currentUser.uid,
-              finalProfile,
-              auth.currentUser.email || '',
-              finalProfile.name
-            ).catch(() => {});
-          }
-          return finalProfile;
-        }
-      }
-    } catch (netErr) {
-      console.warn('[API] Backend profile update notice (local/cloud vault preserved):', netErr);
-    }
-
-    return merged;
-  },
-
-  async getExercises(): Promise<Exercise[]> {
-    try {
-      const res = await fetch(`${BASE_URL}/exercises`);
-      if (!res.ok) throw new Error('Failed to fetch exercises');
-      return await res.json();
-    } catch {
-      return EXERCISE_DATABASE;
-    }
-  },
-
-  async syncWorkouts(workouts: Workout[]): Promise<{
-    success: boolean;
-    workouts?: Workout[];
-    personalRecords?: PersonalRecord[];
-    muscles?: Record<MuscleId, MuscleExposureData>;
-    radar?: TrainingRadar;
-  }> {
-    try {
-      const delSet = getDeletedWorkoutIds();
-      const cleanWorkouts = (workouts || []).filter(w => isGenuineWorkout(w) && !delSet.has(w.id));
-
-      const res = await fetch(`${BASE_URL}/workouts/sync`, {
-        method: 'POST',
-        headers: this.getHeaders(),
-        body: JSON.stringify({
-          workouts: cleanWorkouts,
-          deletedWorkoutIds: Array.from(delSet)
-        })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.deletedWorkoutIds && Array.isArray(data.deletedWorkoutIds)) {
-          addDeletedWorkoutIds(data.deletedWorkoutIds);
-        }
-        if (data.workouts && Array.isArray(data.workouts)) {
-          await storageVault.saveWorkouts(data.workouts, true);
-        }
-        return data;
-      }
-    } catch (err) {
-      console.warn('[Storage] Workout sync warning:', err);
-    }
-    return { success: false };
-  },
-
-  async getWorkouts(): Promise<Workout[]> {
-    const workoutMap = new Map<string, Workout>();
-    const activeUserId = (() => {
-      try {
-        return localStorage.getItem('training_intel_user_id') || '';
-      } catch {
-        return '';
-      }
-    })();
-    const isGuest = activeUserId === 'usr_guest_demo';
-
-    let currentFirebaseUser = isGuest ? null : auth.currentUser;
-    if (!currentFirebaseUser && !isGuest) {
-      currentFirebaseUser = await waitForFirebaseAuth(1200);
-    }
-
-    // 0. Synchronize latest tombstones from server across all devices
-    try {
-      const delRes = await fetch(`${BASE_URL}/workouts/deleted-ids`, {
-        headers: this.getHeaders()
-      });
-      if (delRes.ok) {
-        const delData = await delRes.json();
-        if (delData.deletedWorkoutIds && Array.isArray(delData.deletedWorkoutIds) && delData.deletedWorkoutIds.length > 0) {
-          addDeletedWorkoutIds(delData.deletedWorkoutIds);
-        }
-      }
-    } catch {}
-
-    const delSet = getDeletedWorkoutIds();
-
-    // 1. First retrieve all safe local workouts from storage vault (Filtered by tombstones & genuine check)
-    try {
-      const localWorkouts = await storageVault.getWorkouts();
-      if (Array.isArray(localWorkouts)) {
-        for (const w of localWorkouts) {
-          if (w && w.id && isGenuineWorkout(w) && !delSet.has(w.id)) {
-            workoutMap.set(w.id, w);
-          }
-        }
-      }
-    } catch (lErr) {
-      console.warn('[StorageVault] Local workouts retrieval notice:', lErr);
-    }
-
-    // 2. Cloud Firestore: If Firebase user is authenticated (and not guest), retrieve directly from cloud and auto-purge tombstones
-    if (!isGuest && currentFirebaseUser?.uid) {
-      try {
-        const firestoreWorkouts = await getWorkoutsFromFirestore(currentFirebaseUser.uid, delSet);
-        if (Array.isArray(firestoreWorkouts) && firestoreWorkouts.length > 0) {
-          for (const fw of firestoreWorkouts) {
-            if (fw && fw.id && isGenuineWorkout(fw) && !delSet.has(fw.id)) {
-              const existing = workoutMap.get(fw.id);
-              if (!existing) {
-                workoutMap.set(fw.id, fw);
-              } else {
-                const exSets = existing.totalSets || (existing.exercises ? existing.exercises.reduce((acc, e) => acc + (Array.isArray(e.sets) ? e.sets.length : (typeof e.sets === 'number' ? e.sets : 0)), 0) : 0);
-                const fwSets = fw.totalSets || (fw.exercises ? fw.exercises.reduce((acc, e) => acc + (Array.isArray(e.sets) ? e.sets.length : (typeof e.sets === 'number' ? e.sets : 0)), 0) : 0);
-                if (fwSets >= exSets) {
-                  workoutMap.set(fw.id, fw);
-                }
-              }
-            }
-          }
-        }
-      } catch (fErr) {
-        console.warn('[Firestore] Cloud workouts fetch notice:', fErr);
-      }
-    }
-
-    // 3. Query backend server and merge (Desktop/Server is source of truth)
-    try {
-      const res = await fetch(`${BASE_URL}/workouts?_t=${Date.now()}`, {
-        headers: this.getHeaders(),
-        cache: 'no-store'
-      });
-      if (res.ok) {
-        const serverWorkouts: Workout[] = await res.json();
-        if (Array.isArray(serverWorkouts) && serverWorkouts.length > 0) {
-          for (const sw of serverWorkouts) {
-            if (sw && sw.id && isGenuineWorkout(sw)) {
-              // If tombstoned by user, never resurrect!
-              if (delSet.has(sw.id)) {
-                continue;
-              }
-              const existing = workoutMap.get(sw.id);
-              if (!existing) {
-                workoutMap.set(sw.id, sw);
-              } else {
-                const exSets = existing.totalSets || (existing.exercises ? existing.exercises.reduce((acc, e) => acc + (Array.isArray(e.sets) ? e.sets.length : (typeof e.sets === 'number' ? e.sets : 0)), 0) : 0);
-                const swSets = sw.totalSets || (sw.exercises ? sw.exercises.reduce((acc, e) => acc + (Array.isArray(e.sets) ? e.sets.length : (typeof e.sets === 'number' ? e.sets : 0)), 0) : 0);
-                if (swSets >= exSets || sw.completedAt) {
-                  workoutMap.set(sw.id, { ...existing, ...sw });
-                }
-              }
-            }
-          }
-        }
-      }
-    } catch (err) {
-      console.warn('[Storage] Backend workouts fetch issue, proceeding with merged vault:', err);
-    }
-
-    const mergedList = Array.from(workoutMap.values()).filter(w => {
-      if (!isGenuineWorkout(w) || delSet.has(w.id)) return false;
-      if (activeUserId && w.userId && w.userId !== activeUserId) {
-        const isCrossDeviceCompatible =
-          w.userId === 'usr_athlete_local' ||
-          w.userId === 'usr_default' ||
-          w.userId === 'usr_guest_demo' ||
-          w.userId === 'usr_karam_owner' ||
-          w.userId.startsWith('fb_') ||
-          !w.userId.startsWith('usr_') ||
-          activeUserId === 'usr_karam_owner' ||
-          (activeUserId !== 'usr_guest_demo' && w.userId !== 'usr_guest_demo');
-
-        if (isCrossDeviceCompatible) {
-          w.userId = activeUserId;
-          return true;
-        }
-        return false;
-      }
-      if (!w.userId && activeUserId) {
-        w.userId = activeUserId;
-      }
-      return true;
-    });
-    mergedList.sort((a, b) => {
-      const tA = a.completedAt ? new Date(a.completedAt).getTime() : (a.startedAt ? new Date(a.startedAt).getTime() : 0);
-      const tB = b.completedAt ? new Date(b.completedAt).getTime() : (b.startedAt ? new Date(b.startedAt).getTime() : 0);
-      return tB - tA;
     });
 
-    // 4. Save consolidated workouts back to storage vault safely
-    await storageVault.saveWorkouts(mergedList, false);
+    retryPendingWorkouts(uid);
 
-    // Auto-Heal: Sync with Firestore and server
-    if (!isGuest && currentFirebaseUser?.uid && mergedList.length > 0) {
-      for (const w of mergedList) {
-        saveWorkoutToFirestore(currentFirebaseUser.uid, w).catch(() => {});
-      }
-    }
+    // First-time setup and one-off import of anything the old app left on this device.
+    cloud
+      .ensureAthleteAccount(uid, email, formatAthleteName(u.displayName, email))
+      .then(() => cloud.importLegacyDeviceData(uid, email))
+      .then(n => {
+        if (n > 0) console.info(`[Migration] Uploaded ${n} workouts saved on this device by the previous app version.`);
+      })
+      .catch(err => console.warn('[Account] Setup will retry next launch:', err));
 
-    if (mergedList.length > 0) {
-      this.syncWorkouts(mergedList).catch(() => {});
-    }
-
-    return mergedList;
+    return unsub;
   },
 
-  async saveWorkout(workout: Workout): Promise<{
-    workout: Workout;
-    workouts?: Workout[];
-    personalRecords?: PersonalRecord[];
-    muscles?: Record<MuscleId, MuscleExposureData>;
-    radar?: TrainingRadar;
-  }> {
+  // ----- Workouts -----------------------------------------------------------
+
+  async saveWorkout(workout: Workout): Promise<Workout> {
     if (!isGenuineWorkout(workout)) {
-      throw new Error('Invalid workout session: must have an exercises array and timing, and cannot be an individual exercise record.');
+      throw new Error('Invalid workout session: must have an exercises array and timing.');
     }
-
-    const activeUserId = (() => {
-      try {
-        return localStorage.getItem('training_intel_user_id') || '';
-      } catch {
-        return '';
-      }
-    })();
-    if (activeUserId && !workout.userId) {
-      workout.userId = activeUserId;
+    if (isGuestMode()) {
+      const w = { ...workout, userId: GUEST_USER_ID };
+      guest.workouts = sortWorkoutsNewestFirst([w, ...guest.workouts.filter(x => x.id !== w.id)]);
+      guest.emit();
+      return w;
     }
-
-    // 1. Instant local vault persistence (zero latency, zero risk)
-    const updatedLocal = await storageVault.saveWorkout(workout);
-
-    // 2. Direct Cloud Firestore write (permanent, never wiped on redeploy)
-    const currentFirebaseUser = auth.currentUser;
-    if (currentFirebaseUser?.uid) {
-      saveWorkoutToFirestore(currentFirebaseUser.uid, workout).catch(err => {
-        console.warn('[Firestore] Real-time workout write warning:', err);
-      });
-    }
-
-    // 3. Persist to server backend
-    try {
-      const res = await fetch(`${BASE_URL}/workouts`, {
-        method: 'POST',
-        headers: this.getHeaders(),
-        body: JSON.stringify(workout)
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.workouts) {
-          await storageVault.saveWorkouts(data.workouts, false);
-        }
-        if (data.personalRecords) {
-          await storageVault.saveRecords(data.personalRecords);
-        }
-        return data;
-      }
-    } catch (err) {
-      console.warn('[Storage] Server save delayed, saved safely in storage vault:', err);
-    }
-
-    return {
-      workout,
-      workouts: updatedLocal
-    };
+    const uid = requireUid();
+    background(cloudSaveWorkout(uid, workout), `workout "${workout.name || 'session'}"`);
+    return { ...workout, id: cloud.toSafeId(workout.id), userId: uid };
   },
 
-  async deleteWorkout(id: string): Promise<{
-    success: boolean;
-    deletedId?: string;
-    workouts?: Workout[];
-    personalRecords?: PersonalRecord[];
-    muscles?: Record<MuscleId, MuscleExposureData>;
-    radar?: TrainingRadar;
-  }> {
-    // 1. Persistent Tombstone + Instant eradication from Storage Vault
-    const remaining = await storageVault.deleteWorkout(id);
-
-    // 2. Delete from Cloud Firestore
-    const currentFirebaseUser = auth.currentUser;
-    if (currentFirebaseUser?.uid) {
-      deleteWorkoutFromFirestore(currentFirebaseUser.uid, id).catch(err => {
-        console.warn('[Firestore] Delete workout warning:', err);
-      });
+  async deleteWorkout(id: string): Promise<void> {
+    if (isGuestMode()) {
+      guest.workouts = guest.workouts.filter(w => w.id !== id);
+      guest.emit();
+      return;
     }
-
-    // 3. Delete on server (records tombstone on server side too)
-    try {
-      const res = await fetch(`${BASE_URL}/workouts/${id}`, {
-        method: 'DELETE',
-        headers: this.getHeaders()
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.deletedWorkoutIds && Array.isArray(data.deletedWorkoutIds)) {
-          addDeletedWorkoutIds(data.deletedWorkoutIds);
-        }
-        if (data.workouts) {
-          // Authoritative replacement save, NOT an additive union!
-          await storageVault.saveWorkouts(data.workouts, true);
-        }
-        if (data.personalRecords) {
-          await storageVault.saveRecords(data.personalRecords);
-        }
-        return data;
-      }
-    } catch (err) {
-      console.warn('[Storage] Server delete issue:', err);
-    }
-
-    return { success: true, deletedId: id, workouts: remaining };
+    background(cloud.deleteWorkout(requireUid(), id), 'the workout deletion');
   },
 
-  async purgeInvalidWorkouts(): Promise<{
-    success: boolean;
-    purgedCount?: number;
-    workouts?: Workout[];
-    personalRecords?: PersonalRecord[];
-    muscles?: Record<MuscleId, MuscleExposureData>;
-    radar?: TrainingRadar;
-  }> {
-    // 1. Clean local storage vault
-    await storageVault.purgeInvalidWorkouts();
-
-    // 2. Clean Firestore if signed in
-    if (auth.currentUser?.uid) {
-      try {
-        await purgeInvalidWorkoutsFromFirestore(auth.currentUser.uid, getDeletedWorkoutIds());
-      } catch (fErr) {
-        console.warn('[Firestore] Purge invalid notice:', fErr);
-      }
+  async clearAllWorkouts(): Promise<void> {
+    if (isGuestMode()) {
+      guest.workouts = [];
+      guest.emit();
+      return;
     }
-
-    // 3. Trigger server purge
-    try {
-      const res = await fetch(`${BASE_URL}/workouts/purge-invalid`, {
-        method: 'POST',
-        headers: this.getHeaders()
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.deletedWorkoutIds && Array.isArray(data.deletedWorkoutIds)) {
-          addDeletedWorkoutIds(data.deletedWorkoutIds);
-        }
-        if (data.workouts) {
-          await storageVault.saveWorkouts(data.workouts, true);
-        }
-        if (data.personalRecords) {
-          await storageVault.saveRecords(data.personalRecords);
-        }
-        return data;
-      }
-    } catch (err) {
-      console.warn('[Storage] Server purge notice:', err);
-    }
-
-    const clean = await storageVault.getWorkouts();
-    return { success: true, workouts: clean };
+    await cloud.deleteAllWorkouts(requireUid());
   },
 
-  async clearAllWorkouts(): Promise<{
-    success: boolean;
-    workouts: Workout[];
-    personalRecords: PersonalRecord[];
-    muscles?: Record<MuscleId, MuscleExposureData>;
-    radar?: TrainingRadar;
-  }> {
-    // 1. Wipe and tombstone local stores
-    await storageVault.clearAllWorkouts();
-
-    // 2. Wipe Firestore if signed in
-    if (auth.currentUser?.uid) {
-      try {
-        await clearAllWorkoutsFromFirestore(auth.currentUser.uid);
-      } catch (fErr) {
-        console.warn('[Firestore] Clear all workouts notice:', fErr);
-      }
-    }
-
-    // 3. Wipe on server
-    try {
-      const res = await fetch(`${BASE_URL}/workouts`, {
-        method: 'DELETE',
-        headers: this.getHeaders()
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.deletedWorkoutIds && Array.isArray(data.deletedWorkoutIds)) {
-          addDeletedWorkoutIds(data.deletedWorkoutIds);
-        }
-        return data;
-      }
-    } catch (err) {
-      console.warn('[Storage] Clear all workouts server notice:', err);
-    }
-
-    return {
-      success: true,
-      workouts: [],
-      personalRecords: [],
-      muscles: calculateMuscleExposures([], EXERCISES_MAP),
-      radar: buildTrainingRadar([], EXERCISES_MAP)
-    };
+  async purgeInvalidWorkouts(): Promise<number> {
+    if (isGuestMode()) return 0;
+    return cloud.deleteInvalidWorkouts(requireUid());
   },
 
-  async restoreWorkouts(): Promise<{
-    workouts: Workout[];
-    personalRecords: PersonalRecord[];
-    muscles: Record<MuscleId, MuscleExposureData>;
-    radar: TrainingRadar;
-  }> {
-    const res = await fetch(`${BASE_URL}/workouts/restore`, {
-      method: 'POST',
-      headers: this.getHeaders()
-    });
-    if (!res.ok) throw new Error('Failed to restore workouts');
-    const data = await res.json();
-    if (data.workouts) {
-      await storageVault.saveWorkouts(data.workouts);
-    }
-    if (data.personalRecords) {
-      await storageVault.saveRecords(data.personalRecords);
-    }
-    return data;
+  /** Waits until every change made on this device is confirmed by the cloud. */
+  async syncAllData(): Promise<{ success: boolean; message?: string }> {
+    if (isGuestMode()) return { success: true, message: 'Guest demo data lives on this device only.' };
+    requireUid();
+    const timeout = new Promise<'timeout'>(r => setTimeout(() => r('timeout'), 15_000));
+    const result = await Promise.race([waitForPendingWrites(db).then(() => 'ok' as const), timeout]);
+    return result === 'ok'
+      ? { success: true, message: 'Everything is saved to the cloud.' }
+      : { success: false, message: 'Saved on this device. It will upload automatically when you are back online.' };
   },
 
-  async getTemplates(): Promise<WorkoutTemplate[]> {
-    const currentFirebaseUser = auth.currentUser;
-    if (currentFirebaseUser?.uid) {
-      try {
-        const firestoreTemplates = await getTemplatesFromFirestore(currentFirebaseUser.uid);
-        if (Array.isArray(firestoreTemplates) && firestoreTemplates.length > 0) {
-          await storageVault.saveTemplates(firestoreTemplates);
-          return firestoreTemplates;
-        }
-      } catch {}
-    }
-
-    try {
-      const res = await fetch(`${BASE_URL}/templates`, {
-        headers: this.getHeaders()
-      });
-      if (res.ok) {
-        const templates = await res.json();
-        if (Array.isArray(templates) && templates.length > 0) {
-          await storageVault.saveTemplates(templates);
-          if (currentFirebaseUser?.uid) {
-            for (const t of templates) {
-              saveTemplateToFirestore(currentFirebaseUser.uid, t).catch(() => {});
-            }
-          }
-          return templates;
-        }
-      }
-    } catch {}
-
-    const vaulted = await storageVault.getTemplates();
-    if (vaulted && vaulted.length > 0) return vaulted;
-    return WORKOUT_TEMPLATES;
-  },
+  // ----- Templates ----------------------------------------------------------
 
   async saveTemplate(template: WorkoutTemplate): Promise<WorkoutTemplate> {
-    const currentFirebaseUser = auth.currentUser;
-    if (currentFirebaseUser?.uid) {
-      saveTemplateToFirestore(currentFirebaseUser.uid, template).catch(() => {});
+    if (isGuestMode()) {
+      guest.templates = [...guest.templates.filter(t => t.id !== template.id), template];
+      guest.emit();
+      return template;
     }
-
-    const res = await fetch(`${BASE_URL}/templates`, {
-      method: 'POST',
-      headers: this.getHeaders(),
-      body: JSON.stringify(template)
-    });
-    const data = await res.json();
-    const existing = await storageVault.getTemplates();
-    const filtered = existing.filter(t => t.id !== template.id);
-    await storageVault.saveTemplates([data.template, ...filtered]);
-    return data.template;
+    background(cloud.saveTemplate(requireUid(), template), `template "${template.name}"`);
+    return template;
   },
 
   async deleteTemplate(id: string): Promise<void> {
-    await fetch(`${BASE_URL}/templates/${id}`, {
-      method: 'DELETE',
-      headers: this.getHeaders()
-    });
-    const existing = await storageVault.getTemplates();
-    await storageVault.saveTemplates(existing.filter(t => t.id !== id));
-  },
-
-  async getMuscles(): Promise<Record<MuscleId, MuscleExposureData>> {
-    try {
-      const res = await fetch(`${BASE_URL}/muscles`, {
-        headers: this.getHeaders()
-      });
-      if (!res.ok) throw new Error('Failed to fetch muscles');
-      return await res.json();
-    } catch {
-      const w = await storageVault.getWorkouts();
-      return calculateMuscleExposures(w, EXERCISES_MAP);
+    if (isGuestMode()) {
+      guest.templates = guest.templates.filter(t => t.id !== id);
+      guest.emit();
+      return;
     }
+    background(cloud.deleteTemplate(requireUid(), id), 'the template deletion');
   },
 
-  async getRadar(): Promise<TrainingRadar> {
-    try {
-      const res = await fetch(`${BASE_URL}/radar`, {
-        headers: this.getHeaders()
-      });
-      if (!res.ok) throw new Error('Failed to fetch radar');
-      return await res.json();
-    } catch {
-      const w = await storageVault.getWorkouts();
-      return buildTrainingRadar(w, EXERCISES_MAP);
+  // ----- Profile ------------------------------------------------------------
+
+  async updateProfile(changes: Partial<UserProfile>): Promise<UserProfile> {
+    const base = latest.profile || DEFAULT_USER_PROFILE;
+    const merged = { ...base, ...changes, id: base.id || `prof_${Date.now()}`, updatedAt: new Date().toISOString() } as UserProfile;
+    if (isGuestMode()) {
+      guest.profile = merged;
+      guest.emit();
+      return merged;
     }
-  },
-
-  async getPersonalRecords(): Promise<PersonalRecord[]> {
-    const currentFirebaseUser = auth.currentUser;
-    if (currentFirebaseUser?.uid) {
-      try {
-        const firestorePrs = await getPersonalRecordsFromFirestore(currentFirebaseUser.uid);
-        if (Array.isArray(firestorePrs) && firestorePrs.length > 0) {
-          await storageVault.saveRecords(firestorePrs);
-          return firestorePrs;
-        }
-      } catch {}
+    const u = realUser();
+    if (!u) throw new Error('You are signed out. Please sign in again.');
+    background(cloud.saveProfile(u.uid, u.email || '', merged), 'your profile');
+    if (changes.name && changes.name !== u.displayName) {
+      updateFirebaseProfile(u, { displayName: changes.name }).catch(() => {});
     }
-
-    try {
-      const res = await fetch(`${BASE_URL}/records`, {
-        headers: this.getHeaders()
-      });
-      if (res.ok) {
-        const prs = await res.json();
-        if (Array.isArray(prs) && prs.length > 0) {
-          await storageVault.saveRecords(prs);
-          if (currentFirebaseUser?.uid) {
-            for (const r of prs) {
-              savePersonalRecordToFirestore(currentFirebaseUser.uid, r).catch(() => {});
-            }
-          }
-          return prs;
-        }
-      }
-    } catch {}
-
-    return await storageVault.getRecords();
+    return merged;
   },
 
-  // Full Universal Data Synchronization
-  async syncAllData(localData?: {
-    workouts?: Workout[];
-    templates?: WorkoutTemplate[];
-    profile?: UserProfile;
-  }): Promise<{
-    success: boolean;
-    workouts?: Workout[];
-    templates?: WorkoutTemplate[];
-    profile?: UserProfile;
-    personalRecords?: PersonalRecord[];
-    muscles?: Record<MuscleId, MuscleExposureData>;
-    radar?: TrainingRadar;
-  }> {
-    try {
-      const payload = {
-        workouts: localData?.workouts || (await storageVault.getWorkouts()),
-        templates: localData?.templates || (await storageVault.getTemplates()),
-        profile: localData?.profile || (await storageVault.getProfile())
-      };
+  // ----- Derived / static data ---------------------------------------------
 
-      const res = await fetch(`${BASE_URL}/data/sync`, {
-        method: 'POST',
-        headers: this.getHeaders(),
-        body: JSON.stringify(payload)
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        if (data.workouts) await storageVault.saveWorkouts(data.workouts);
-        if (data.templates) await storageVault.saveTemplates(data.templates);
-        if (data.profile) await storageVault.saveProfile(data.profile);
-        if (data.personalRecords) await storageVault.saveRecords(data.personalRecords);
-        return data;
-      }
-    } catch (err) {
-      console.warn('[Storage] Full sync warning:', err);
-    }
-    return { success: false };
+  async getExercises(): Promise<Exercise[]> {
+    return EXERCISE_DATABASE;
   },
 
-  // Export Full Backup File
+  getPersonalRecords(workouts: Workout[] = latest.workouts): PersonalRecord[] {
+    return computePersonalRecords(workouts);
+  },
+
+  // ----- Backups ------------------------------------------------------------
+
   async exportBackup(currentUser?: AuthUser | null, profile?: UserProfile | null): Promise<void> {
-    try {
-      const res = await fetch(`${BASE_URL}/data/export`, {
-        headers: this.getHeaders()
-      });
-      if (res.ok) {
-        const archive: TrainingDataArchive = await res.json();
-        storageVault.downloadArchive(archive);
-        return;
-      }
-    } catch {
-      console.warn('[Storage] Server export fallback to local vault...');
-    }
-
-    // Fallback: build archive from storage vault
-    const [w, t, pr, p] = await Promise.all([
-      storageVault.getWorkouts(),
-      storageVault.getTemplates(),
-      storageVault.getRecords(),
-      storageVault.getProfile()
-    ]);
-    const archive = storageVault.createArchive(currentUser || null, profile || p, w, t, pr);
+    const u = realUser();
+    const user = currentUser || (u ? toAuthUser(u) : isGuestMode() ? GUEST_USER : null);
+    const archive = storageVault.createArchive(
+      user,
+      profile || latest.profile,
+      latest.workouts,
+      latest.templates,
+      computePersonalRecords(latest.workouts)
+    );
     storageVault.downloadArchive(archive);
   },
 
-  // Import Full Backup File
-  async importBackup(rawJson: string): Promise<{
-    success: boolean;
-    message?: string;
-    workouts?: Workout[];
-    templates?: WorkoutTemplate[];
-    profile?: UserProfile;
-    personalRecords?: PersonalRecord[];
-  }> {
+  async importBackup(rawJson: string): Promise<{ success: boolean; message?: string }> {
     const archive = storageVault.parseArchive(rawJson);
     if (!archive) {
       throw new Error('Invalid training intelligence backup file. Please check the JSON format.');
     }
+    const workouts = (archive.workouts || []).filter(isGenuineWorkout);
+    const templates = archive.templates || [];
 
-    // 1. Vault locally first
-    if (archive.workouts) await storageVault.saveWorkouts(archive.workouts);
-    if (archive.templates) await storageVault.saveTemplates(archive.templates);
-    if (archive.profile) await storageVault.saveProfile(archive.profile);
-    if (archive.personalRecords) await storageVault.saveRecords(archive.personalRecords);
-
-    // 2. Post to server
-    try {
-      const res = await fetch(`${BASE_URL}/data/import`, {
-        method: 'POST',
-        headers: this.getHeaders(),
-        body: JSON.stringify(archive)
-      });
-      if (res.ok) {
-        const data = await res.json();
-        return data;
-      }
-    } catch (err) {
-      console.warn('[Storage] Server import error, retained in storage vault:', err);
+    if (isGuestMode()) {
+      const map = new Map(guest.workouts.map(w => [w.id, w]));
+      workouts.forEach(w => map.set(w.id, w));
+      guest.workouts = sortWorkoutsNewestFirst(Array.from(map.values()));
+      guest.emit();
+    } else {
+      const uid = requireUid();
+      background(cloud.saveWorkouts(uid, workouts), 'the restored workouts');
+      for (const t of templates) background(cloud.saveTemplate(uid, t), `template "${t.name}"`);
     }
-
     return {
       success: true,
-      message: `Restored ${archive.workouts.length} workouts and ${archive.templates.length} templates from backup.`,
-      workouts: archive.workouts,
-      templates: archive.templates,
-      profile: archive.profile,
-      personalRecords: archive.personalRecords
+      message: `Restored ${workouts.length} workouts and ${templates.length} templates from backup.`
     };
   },
 
-  // Health and Storage Diagnostics
-  async getHealth(): Promise<{
-    status: string;
-    healthy: boolean;
-    storage?: {
-      engine: string;
-      primaryExists: boolean;
-      backupExists: boolean;
-      registeredAthletes: number;
-      totalWorkoutsRecorded: number;
-      lastDiskSync: string;
-    };
-  }> {
+  // ----- Guest demo -----------------------------------------------------------
+
+  async resetData(mode: 'seed' | 'empty'): Promise<void> {
+    if (isGuestMode()) {
+      if (mode === 'seed') guest.reset();
+      else {
+        guest.workouts = [];
+        guest.emit();
+      }
+      return;
+    }
+    if (mode === 'empty') await cloud.deleteAllWorkouts(requireUid());
+  },
+
+  // ----- Health ---------------------------------------------------------------
+
+  async getHealth(): Promise<{ status: string; healthy: boolean }> {
     try {
       const res = await fetch(`${BASE_URL}/health`);
       return await res.json();
@@ -1078,35 +645,17 @@ export const api = {
     }
   },
 
-  async resetData(mode: 'seed' | 'empty'): Promise<void> {
-    await fetch(`${BASE_URL}/data/reset`, {
-      method: 'POST',
-      headers: this.getHeaders(),
-      body: JSON.stringify({ mode })
-    });
-    if (mode === 'empty') {
-      await storageVault.saveWorkouts([]);
-      await storageVault.saveRecords([]);
-    }
-  },
+  // ----- AI coach -------------------------------------------------------------
 
   async askAICoach(
     message: string,
     conversationHistory: any[] = []
-  ): Promise<{
-    reply: string;
-    referencedMuscles?: MuscleId[];
-    suggestedActions?: string[];
-  }> {
-    const res = await fetch(`${BASE_URL}/ai/chat`, {
-      method: 'POST',
-      headers: this.getHeaders(),
-      body: JSON.stringify({ message, conversationHistory })
+  ): Promise<{ reply: string; referencedMuscles?: MuscleId[]; suggestedActions?: string[] }> {
+    return callServer('/ai/chat', {
+      message,
+      conversationHistory: conversationHistory.slice(-20),
+      context: aiContext()
     });
-    if (!res.ok) {
-      throw new Error('AI consultation failed');
-    }
-    return await res.json();
   },
 
   async generateAIWorkout(params: {
@@ -1114,60 +663,32 @@ export const api = {
     durationMinutes?: number;
     equipment?: string;
   }): Promise<AIWorkoutPlan> {
-    const res = await fetch(`${BASE_URL}/ai/workout`, {
-      method: 'POST',
-      headers: this.getHeaders(),
-      body: JSON.stringify(params)
-    });
-    if (!res.ok) {
-      throw new Error('AI workout generation failed');
-    }
-    return await res.json();
+    return callServer('/ai/workout', { ...params, context: aiContext() });
   },
 
-  // AI Trainer Chat History Persistence
   async getChatHistory(): Promise<AIMessage[]> {
+    if (isGuestMode()) return guest.chat;
+    const u = realUser();
+    if (!u) return [];
     try {
-      const local = await storageVault.getChatHistory();
-      if (Array.isArray(local) && local.length > 0) {
-        return local;
-      }
-    } catch {}
-
-    try {
-      const res = await fetch(`${BASE_URL}/ai/chat-history`, {
-        headers: this.getHeaders()
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data.history) && data.history.length > 0) {
-          storageVault.saveChatHistory(data.history).catch(() => {});
-          return data.history;
-        }
-      }
-    } catch {}
-
-    return [];
+      return await cloud.getChatHistory(u.uid);
+    } catch (err) {
+      console.warn('[Chat] Could not load history:', err);
+      return [];
+    }
   },
 
   async saveChatHistory(history: AIMessage[]): Promise<void> {
-    await storageVault.saveChatHistory(history);
-    try {
-      fetch(`${BASE_URL}/ai/chat-history`, {
-        method: 'POST',
-        headers: this.getHeaders(),
-        body: JSON.stringify({ history })
-      }).catch(() => {});
-    } catch {}
+    if (isGuestMode()) {
+      guest.chat = history;
+      return;
+    }
+    const u = realUser();
+    if (!u) return;
+    cloud.saveChatHistory(u.uid, history).catch(err => console.warn('[Chat] Could not save history:', err));
   },
 
   async clearChatHistory(): Promise<void> {
-    await storageVault.clearChatHistory();
-    try {
-      fetch(`${BASE_URL}/ai/chat-history`, {
-        method: 'DELETE',
-        headers: this.getHeaders()
-      }).catch(() => {});
-    } catch {}
+    await this.saveChatHistory([]);
   }
 };

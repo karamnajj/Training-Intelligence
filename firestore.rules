@@ -115,6 +115,16 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(templateId);
       }
 
+      // AI Coach chat history (single doc: users/{userId}/chat/history)
+      match /chat/{chatId} {
+        allow get: if isOwner(userId);
+        allow create, update: if isOwner(userId) && chatId == 'history' &&
+          incoming().keys().hasOnly(['messages', 'updatedAt']) &&
+          incoming().messages is list && incoming().messages.size() <= 100 &&
+          incoming().updatedAt is string && incoming().updatedAt.size() <= 64;
+        allow delete: if isOwner(userId);
+      }
+
       // Personal Records Subcollection
       match /personalRecords/{recordId} {
         allow get, list: if isOwner(userId);

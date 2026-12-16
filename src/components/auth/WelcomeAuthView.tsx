@@ -42,6 +42,18 @@ export function WelcomeAuthView({
 
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [resetNotice, setResetNotice] = useState<string | null>(null);
+
+  const handleForgotPassword = async () => {
+    setErrorMessage(null);
+    setResetNotice(null);
+    try {
+      await api.sendPasswordReset(email);
+      setResetNotice(`If an account exists for ${email.trim()}, a password reset link is on its way. Check your inbox (and spam).`);
+    } catch (err: any) {
+      setErrorMessage(err.message || 'Could not send the reset email.');
+    }
+  };
 
   const handleGuestSignIn = async () => {
     setErrorMessage(null);
@@ -245,6 +257,11 @@ export function WelcomeAuthView({
           </div>
 
           {/* Error Message */}
+          {resetNotice && (
+            <div className="mb-4 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/50 text-xs text-emerald-700 dark:text-emerald-300">
+              {resetNotice}
+            </div>
+          )}
           {errorMessage && (
             <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-rose-700 dark:text-rose-300 text-xs font-medium">
               {errorMessage}
@@ -282,7 +299,7 @@ export function WelcomeAuthView({
                   <input
                     type="password"
                     name="login_password"
-                    autoComplete="new-password"
+                    autoComplete="current-password"
                     required
                     placeholder="••••••••"
                     value={password}
@@ -290,6 +307,13 @@ export function WelcomeAuthView({
                     className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-medium text-xs focus:ring-2 focus:ring-blue-500 outline-hidden"
                   />
                 </div>
+                <button
+                  type="button"
+                  onClick={handleForgotPassword}
+                  className="mt-1.5 text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  Forgot password?
+                </button>
               </div>
 
               <button

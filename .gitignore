@@ -1,6 +1,7 @@
 node_modules/
 build/
 dist/
+dist-mobile/
 coverage/
 .DS_Store
 *.log
@@ -18,3 +19,5 @@ id_rsa*
 .env.local
 .env.*.local
 
+# Legacy server database (no longer used; contained password hashes and session tokens)
+data/
