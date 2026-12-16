@@ -40,6 +40,7 @@ import { auth, db, signInWithGoogle, signOutFromFirebase } from './firebase';
 import * as cloud from './cloudStore';
 import { computePersonalRecords, sortWorkoutsNewestFirst } from './personalRecords';
 import { formatAthleteName } from './nameUtils';
+import { planBackupImport, describeImport } from './backupImport';
 
 const configuredApiBase = import.meta.env.VITE_API_BASE_URL?.trim();
 const BASE_URL = (configuredApiBase || (Capacitor.isNativePlatform()
@@ -125,10 +126,10 @@ function friendlyAuthError(err: any): Error {
   const code: string = err?.code || '';
   const map: Record<string, string> = {
     'auth/invalid-credential':
-      'Email or password is incorrect. If you created your account before the December 2026 upgrade, use "Forgot password?" or create the account again with the same email — your workouts on this device will be carried over.',
+      'Email or password is incorrect.',
     'auth/wrong-password': 'Email or password is incorrect.',
     'auth/user-not-found':
-      'No account with this email yet. If you signed up before the December 2026 upgrade, create the account again with the same email — your workouts on this device will be carried over.',
+      'No account with this email yet.',
     'auth/email-already-in-use': 'An account with this email already exists. Please sign in instead.',
     'auth/invalid-email': 'Please enter a valid email address.',
     'auth/weak-password': 'Password must be at least 6 characters long.',
@@ -306,6 +307,105 @@ function aiContext() {
 }
 
 // ---------------------------------------------------------------------------
+// Automatic transfer from the previous version (old AI Studio server)
+// ---------------------------------------------------------------------------
+
+type LegacyListener = (message: string) => void;
+const legacyListeners = new Set<LegacyListener>();
+let legacyRun: Promise<void> | null = null;
+
+function isGoogleUser(u: FirebaseUser): boolean {
+  return u.providerData.some(p => p.providerId === 'google.com');
+}
+
+async function legacyPost<T>(path: string, body: unknown, token?: string): Promise<{ status: number; data: T }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 45_000);
+  try {
+    const res = await fetch(`${BASE_URL}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(body),
+      signal: controller.signal
+    });
+    const data = await res.json().catch(() => ({}));
+    return { status: res.status, data };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Copies the athlete's workouts, templates, profile and AI chat from the old server into
+ * Firestore. Runs once per account (retried on the next sign-in if anything fails) and
+ * merges without overwriting: see planBackupImport.
+ */
+function transferFromPreviousVersion(password?: string, knownOldAccount = false): Promise<void> {
+  if (legacyRun) return legacyRun;
+  legacyRun = (async () => {
+    const u = realUser();
+    if (!u || !u.email) return;
+    const uid = u.uid;
+    const current = await cloud.fetchAccountFromServer(uid);
+    if (current.legacyServerImportedAt) return;
+    if (!isGoogleUser(u) && !password) return; // email accounts are matched by their old password
+
+    const token = await u.getIdToken();
+    const { status, data } = await legacyPost<any>('/legacy/export', { password }, token);
+    if (status !== 200) throw new Error(data?.error || `Transfer failed (HTTP ${status})`);
+    if (data.disabled) return;
+    if (!data.found) {
+      // Google: no data on the old server. Email: either no old account or a different password.
+      if (isGoogleUser(u)) await cloud.markLegacyServerImported(uid, { found: false });
+      return;
+    }
+
+    const archive = storageVault.parseArchive(JSON.stringify(data.archive));
+    if (!archive) throw new Error('The previous version sent data in an unexpected format.');
+    const plan = planBackupImport(archive, current);
+
+    const writes: Promise<unknown>[] = [];
+    if (plan.workoutsToWrite.length) writes.push(cloud.saveWorkouts(uid, plan.workoutsToWrite));
+    for (const t of plan.templatesToWrite) writes.push(cloud.saveTemplate(uid, t));
+    if (plan.profileToWrite) writes.push(cloud.saveProfile(uid, u.email, plan.profileToWrite));
+    if (!current.hasChat && Array.isArray(data.chatHistory) && data.chatHistory.length > 0) {
+      writes.push(cloud.saveChatHistory(uid, data.chatHistory));
+    }
+    // Only mark the transfer done once every write is confirmed by the cloud.
+    await Promise.all(writes);
+    await cloud.markLegacyServerImported(uid, { ...plan.stats, chatMessages: current.hasChat ? 0 : (data.chatHistory || []).length });
+
+    const moved = plan.stats.added + plan.stats.updated;
+    if (moved > 0 || plan.stats.profileRestored) {
+      legacyListeners.forEach(l => l(`Moved your data from the previous version: ${describeImport(plan.stats)}`));
+    }
+  })()
+    .catch(err => {
+      console.warn('[Transfer] Will retry next sign-in:', err);
+      // Only worry the athlete when we know they have data on the previous version.
+      const u = realUser();
+      if (!knownOldAccount && !(u && isGoogleUser(u))) return;
+      syncErrorListeners.forEach(l => l(`Couldn't finish moving your data from the previous version yet (${err?.message || err}). Nothing was lost — it will retry next time you sign in.`));
+    })
+    .finally(() => {
+      legacyRun = null;
+    });
+  return legacyRun;
+}
+
+/** Old (pre-Firebase) email account? Checks the email + password against the previous version. */
+async function previousVersionAccepts(email: string, password: string): Promise<boolean> {
+  try {
+    const { status, data } = await legacyPost<any>('/legacy/verify', { email, password });
+    if (status === 429 && data?.error) throw new Error(data.error);
+    return status === 200 && Boolean(data?.valid);
+  } catch (err: any) {
+    if (err?.message?.includes('Too many')) throw err;
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
@@ -339,18 +439,39 @@ export const api = {
       preferredUnit: params.weightUnit || 'kg'
     };
     await cloud.ensureAthleteAccount(cred.user.uid, email, name, initial);
+    transferFromPreviousVersion(params.password);
     const profile = { ...DEFAULT_USER_PROFILE, ...initial, id: `prof_${cred.user.uid}`, name } as UserProfile;
     return { success: true, token: '', user: toAuthUser(cred.user, name), profile };
   },
 
   async login(params: { email: string; password: string }): Promise<AuthResponse> {
     setGuestMode(false);
+    const email = params.email.trim().toLowerCase();
+    const password = params.password;
     let cred;
+    let createdFromOldAccount = false;
     try {
-      cred = await signInWithEmailAndPassword(auth, params.email.trim().toLowerCase(), params.password);
-    } catch (err) {
-      throw friendlyAuthError(err);
+      cred = await signInWithEmailAndPassword(auth, email, password);
+    } catch (err: any) {
+      const notFound = ['auth/invalid-credential', 'auth/user-not-found', 'auth/wrong-password'].includes(err?.code);
+      // First sign-in since the upgrade: if the previous version knows this email + password,
+      // create the Firebase account with the same password and bring the data across.
+      if (notFound && (await previousVersionAccepts(email, password))) {
+        try {
+          cred = await createUserWithEmailAndPassword(auth, email, password);
+          createdFromOldAccount = true;
+        } catch (createErr: any) {
+          if (createErr?.code === 'auth/email-already-in-use') {
+            throw new Error('Email or password is incorrect. (Your password may have been changed since the upgrade — use "Forgot password?".)');
+          }
+          throw friendlyAuthError(createErr);
+        }
+      } else {
+        throw friendlyAuthError(err);
+      }
     }
+    await cloud.ensureAthleteAccount(cred.user.uid, email, formatAthleteName(cred.user.displayName, email)).catch(() => {});
+    transferFromPreviousVersion(password, createdFromOldAccount);
     const user = toAuthUser(cred.user);
     return { success: true, token: '', user, profile: { ...DEFAULT_USER_PROFILE, name: user.username } as UserProfile };
   },
@@ -368,6 +489,7 @@ export const api = {
     }
     const user = toAuthUser(u);
     await cloud.ensureAthleteAccount(u.uid, user.email, user.username).catch(() => {});
+    transferFromPreviousVersion();
     return { success: true, token: '', user, profile: { ...DEFAULT_USER_PROFILE, name: user.username } as UserProfile };
   },
 
@@ -407,6 +529,12 @@ export const api = {
     } else {
       await signOutFromFirebase().catch(() => {});
     }
+  },
+
+  /** Called once with a summary after data is moved from the previous version. */
+  onTransferComplete(listener: (message: string) => void): () => void {
+    legacyListeners.add(listener);
+    return () => legacyListeners.delete(listener);
   },
 
   /** Called with a human-readable message whenever a background save fails. */
@@ -472,6 +600,10 @@ export const api = {
     cloud
       .ensureAthleteAccount(uid, email, formatAthleteName(u.displayName, email))
       .then(() => cloud.importLegacyDeviceData(uid, email))
+      .then(n => {
+        if (isGoogleUser(u)) transferFromPreviousVersion();
+        return n;
+      })
       .then(n => {
         if (n > 0) console.info(`[Migration] Uploaded ${n} workouts saved on this device by the previous app version.`);
       })
@@ -556,7 +688,9 @@ export const api = {
 
   async updateProfile(changes: Partial<UserProfile>): Promise<UserProfile> {
     const base = latest.profile || DEFAULT_USER_PROFILE;
-    const merged = { ...base, ...changes, id: base.id || `prof_${Date.now()}`, updatedAt: new Date().toISOString() } as UserProfile;
+    const now = new Date().toISOString();
+    // customizedAt marks a profile the athlete has edited, so a backup import never overwrites it
+    const merged = { ...base, ...changes, id: base.id || `prof_${Date.now()}`, updatedAt: now, customizedAt: now } as UserProfile;
     if (isGuestMode()) {
       guest.profile = merged;
       guest.emit();
@@ -596,28 +730,46 @@ export const api = {
     storageVault.downloadArchive(archive);
   },
 
+  /**
+   * Restores a backup file (including ones exported from the old version of the app)
+   * without losing anything already in the account. See backupImport.ts for the rules.
+   */
   async importBackup(rawJson: string): Promise<{ success: boolean; message?: string }> {
     const archive = storageVault.parseArchive(rawJson);
     if (!archive) {
       throw new Error('Invalid training intelligence backup file. Please check the JSON format.');
     }
-    const workouts = (archive.workouts || []).filter(isGenuineWorkout);
-    const templates = archive.templates || [];
+    const plan = planBackupImport(archive, {
+      workouts: latest.workouts,
+      templates: latest.templates === WORKOUT_TEMPLATES ? [] : latest.templates,
+      profile: latest.profile
+    });
 
     if (isGuestMode()) {
       const map = new Map(guest.workouts.map(w => [w.id, w]));
-      workouts.forEach(w => map.set(w.id, w));
+      plan.workoutsToWrite.forEach(w => map.set(w.id, w));
       guest.workouts = sortWorkoutsNewestFirst(Array.from(map.values()));
+      guest.templates = [...guest.templates, ...plan.templatesToWrite];
+      if (plan.profileToWrite) guest.profile = plan.profileToWrite;
       guest.emit();
-    } else {
-      const uid = requireUid();
-      background(cloud.saveWorkouts(uid, workouts), 'the restored workouts');
-      for (const t of templates) background(cloud.saveTemplate(uid, t), `template "${t.name}"`);
+      return { success: true, message: describeImport(plan.stats) };
     }
-    return {
-      success: true,
-      message: `Restored ${workouts.length} workouts and ${templates.length} templates from backup.`
-    };
+
+    const u = realUser();
+    if (!u) throw new Error('You are signed out. Please sign in again.');
+    const writes: Promise<unknown>[] = [];
+    if (plan.workoutsToWrite.length) writes.push(cloud.saveWorkouts(u.uid, plan.workoutsToWrite));
+    for (const t of plan.templatesToWrite) writes.push(cloud.saveTemplate(u.uid, t));
+    if (plan.profileToWrite) writes.push(cloud.saveProfile(u.uid, u.email || '', plan.profileToWrite));
+    writes.forEach(p => background(p, 'the restored backup'));
+
+    // Tell the athlete whether it has actually reached the cloud yet.
+    const confirmed = await Promise.race([
+      Promise.all(writes).then(() => true, () => false),
+      new Promise<boolean>(r => setTimeout(() => r(false), 20_000))
+    ]);
+    const where = confirmed ? 'Saved to the cloud.' : 'Saved on this device; it will finish uploading when you are online.';
+    return { success: true, message: `${describeImport(plan.stats)} ${where}` };
   },
 
   // ----- Guest demo -----------------------------------------------------------

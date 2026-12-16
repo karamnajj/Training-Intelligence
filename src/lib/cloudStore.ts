@@ -204,7 +204,8 @@ export async function ensureAthleteAccount(
       ...(initialProfile || {}),
       id: `prof_${uid}`,
       name: username,
-      updatedAt: now
+      updatedAt: now,
+      autoCreatedAt: now // created by the app, not edited by the athlete yet
     } as UserProfile;
     await setDoc(
       ref,
@@ -409,4 +410,45 @@ export async function importLegacyDeviceData(uid: string, email: string): Promis
 
   await setDoc(accountRef, { legacyImportedAt: new Date().toISOString() }, { merge: true });
   return imported;
+}
+
+// ---------------------------------------------------------------------------
+// Transfer from the old AI Studio server (see /api/legacy/* in server.ts)
+// ---------------------------------------------------------------------------
+
+/** Reads the account straight from the server (not the device cache) so merges see the truth. */
+export async function fetchAccountFromServer(uid: string): Promise<{
+  workouts: Workout[];
+  templates: WorkoutTemplate[];
+  profile: UserProfile | null;
+  legacyServerImportedAt: string | null;
+  hasChat: boolean;
+}> {
+  const [account, workouts, templates, chat] = await Promise.all([
+    getDocFromServer(doc(db, 'users', uid)),
+    getDocsFromServer(collection(db, 'users', uid, 'workouts')),
+    getDocsFromServer(collection(db, 'users', uid, 'templates')),
+    getDocFromServer(doc(db, 'users', uid, 'chat', 'history')).catch(() => null)
+  ]);
+  const list: Workout[] = [];
+  workouts.forEach(d => {
+    const w = deserializeWorkout(d.id, d.data());
+    if (w) list.push(w);
+  });
+  const data = account.exists() ? account.data() : {};
+  return {
+    workouts: list,
+    templates: templates.docs.map(d => ({ ...(d.data() as WorkoutTemplate), id: d.data().id || d.id })),
+    profile: data.profile ? ({ ...DEFAULT_USER_PROFILE, ...data.profile } as UserProfile) : null,
+    legacyServerImportedAt: data.legacyServerImportedAt || null,
+    hasChat: Boolean(chat?.exists() && Array.isArray(chat.data().messages) && chat.data().messages.length > 0)
+  };
+}
+
+export async function markLegacyServerImported(uid: string, summary: Record<string, number | boolean>): Promise<void> {
+  await setDoc(
+    doc(db, 'users', uid),
+    { legacyServerImportedAt: new Date().toISOString(), legacyServerImport: summary },
+    { merge: true }
+  );
 }

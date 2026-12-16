@@ -318,6 +318,10 @@ if (getAdminApps().length === 0) {
 interface VerifiedCaller {
   uid: string;
   isAnonymous: boolean;
+  email: string;
+  emailVerified: boolean;
+  provider: string;
+  name?: string;
 }
 
 async function verifyCaller(req: express.Request): Promise<VerifiedCaller | null> {
@@ -327,7 +331,15 @@ async function verifyCaller(req: express.Request): Promise<VerifiedCaller | null
   if (!token) return null;
   try {
     const decoded = await getAdminAuth().verifyIdToken(token);
-    return { uid: decoded.uid, isAnonymous: decoded.firebase?.sign_in_provider === 'anonymous' };
+    const provider = decoded.firebase?.sign_in_provider || '';
+    return {
+      uid: decoded.uid,
+      isAnonymous: provider === 'anonymous',
+      email: (decoded.email || '').toLowerCase(),
+      emailVerified: Boolean(decoded.email_verified),
+      provider,
+      name: decoded.name
+    };
   } catch {
     return null;
   }
@@ -425,6 +437,154 @@ async function authorizeAIRequest(req: express.Request, res: express.Response): 
   }
   return readAthleteContext(caller.uid, req.body);
 }
+
+// ----------------------------------------------------
+// LEGACY DATA BRIDGE
+// Moves each athlete's data from the old AI Studio server (accounts + JSON file) into
+// Firebase the first time they sign in to this version. Nothing is written to the old
+// server except a normal sign-in; the app merges the data without overwriting anything.
+// ----------------------------------------------------
+
+const LEGACY_SERVER_URL = (process.env.LEGACY_SERVER_URL ?? 'https://training-intelligence.ai.studio').replace(/\/+$/, '');
+const LEGACY_GUEST_EMAIL = 'guest@trainingintel.demo';
+
+class LegacyUnavailableError extends Error {}
+
+async function legacyRequest(pathname: string, init: { method?: string; token?: string; body?: unknown } = {}): Promise<{ status: number; data: any }> {
+  if (!LEGACY_SERVER_URL) throw new LegacyUnavailableError('Legacy server not configured');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20_000);
+  try {
+    const res = await fetch(`${LEGACY_SERVER_URL}${pathname}`, {
+      method: init.method || 'GET',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(init.token ? { Authorization: `Bearer ${init.token}` } : {})
+      },
+      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      signal: controller.signal
+    });
+    const text = await res.text();
+    let data: any = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      // HTML instead of JSON: the old server is down, asleep or replaced
+      throw new LegacyUnavailableError(`Legacy server returned non-JSON (HTTP ${res.status})`);
+    }
+    if (res.status >= 500) throw new LegacyUnavailableError(`Legacy server error ${res.status}`);
+    return { status: res.status, data };
+  } catch (err: any) {
+    if (err instanceof LegacyUnavailableError) throw err;
+    throw new LegacyUnavailableError(err?.name === 'AbortError' ? 'Legacy server timed out' : String(err?.message || err));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function legacyPasswordLogin(email: string, password: string): Promise<string | null> {
+  const { status, data } = await legacyRequest('/api/auth/login', { method: 'POST', body: { email, password } });
+  return status === 200 && data?.token ? String(data.token) : null;
+}
+
+async function legacyDownload(token: string) {
+  const exp = await legacyRequest('/api/data/export', { token });
+  if (exp.status !== 200 || !exp.data || !Array.isArray(exp.data.workouts)) {
+    throw new LegacyUnavailableError(`Legacy export failed (HTTP ${exp.status})`);
+  }
+  const chat = await legacyRequest('/api/ai/chat-history', { token }).catch(() => null);
+  legacyRequest('/api/auth/logout', { method: 'POST', token }).catch(() => {});
+  return { archive: exp.data, chatHistory: Array.isArray(chat?.data?.history) ? chat!.data.history : [] };
+}
+
+// Password checks go through here, so cap attempts per IP to stop guessing.
+const legacyAttempts = new Map<string, { start: number; count: number }>();
+function legacyAttemptAllowed(key: string): boolean {
+  const now = Date.now();
+  const a = legacyAttempts.get(key);
+  if (!a || now - a.start > 15 * 60_000) {
+    legacyAttempts.set(key, { start: now, count: 1 });
+    return true;
+  }
+  a.count++;
+  return a.count <= 10;
+}
+
+/** Does this email + password match an account on the old server? (used before creating the Firebase account) */
+app.post('/api/legacy/verify', async (req, res) => {
+  if (!LEGACY_SERVER_URL) {
+    res.json({ valid: false, disabled: true });
+    return;
+  }
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const password = String(req.body?.password || '').trim();
+  if (!email || !password || email === LEGACY_GUEST_EMAIL) {
+    res.json({ valid: false });
+    return;
+  }
+  if (!legacyAttemptAllowed(`ip:${req.ip}`) || !legacyAttemptAllowed(`email:${email}`)) {
+    res.status(429).json({ error: 'Too many sign-in attempts. Please wait 15 minutes and try again.' });
+    return;
+  }
+  try {
+    res.json({ valid: Boolean(await legacyPasswordLogin(email, password)) });
+  } catch (err: any) {
+    console.warn('[Legacy] verify unavailable:', err?.message);
+    res.status(503).json({ error: 'Could not reach the previous version of the app to check your account. Please try again in a minute.' });
+  }
+});
+
+/**
+ * Returns the signed-in athlete's data from the old server.
+ * Identity: Google accounts by their verified Google identity; email/password accounts
+ * only with the old password (so nobody can claim someone else's data by email alone).
+ */
+app.post('/api/legacy/export', async (req, res) => {
+  if (!LEGACY_SERVER_URL) {
+    res.json({ found: false, disabled: true });
+    return;
+  }
+  const caller = await verifyCaller(req);
+  if (!caller || caller.isAnonymous) {
+    res.status(401).json({ error: 'Your session has expired. Please sign in again.' });
+    return;
+  }
+  if (!caller.email || caller.email === LEGACY_GUEST_EMAIL) {
+    res.json({ found: false });
+    return;
+  }
+  try {
+    let token: string | null = null;
+    if (caller.provider === 'google.com' && caller.emailVerified) {
+      const { status, data } = await legacyRequest('/api/auth/google', {
+        method: 'POST',
+        body: { uid: caller.uid, email: caller.email, displayName: caller.name }
+      });
+      token = status === 200 && data?.token ? String(data.token) : null;
+    } else {
+      const password = String(req.body?.password || '').trim();
+      if (!password) {
+        res.json({ found: false, needsPassword: true });
+        return;
+      }
+      if (!legacyAttemptAllowed(`uid:${caller.uid}`)) {
+        res.status(429).json({ error: 'Too many attempts. Please wait 15 minutes.' });
+        return;
+      }
+      token = await legacyPasswordLogin(caller.email, password);
+    }
+    if (!token) {
+      res.json({ found: false });
+      return;
+    }
+    const { archive, chatHistory } = await legacyDownload(token);
+    console.log(`[Legacy] Exported ${archive.workouts.length} workouts for ${caller.uid}`);
+    res.json({ found: true, archive, chatHistory });
+  } catch (err: any) {
+    console.warn('[Legacy] export unavailable:', err?.message);
+    res.status(503).json({ error: 'Could not reach the previous version of the app. Your data there is safe; we will try again next time you sign in.' });
+  }
+});
 
 // ----------------------------------------------------
 // PUBLIC ROUTES

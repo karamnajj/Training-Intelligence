@@ -148,7 +148,11 @@ export function App() {
       onData: data => {
         setWorkouts(data.workouts);
         setTemplates(data.templates);
-        if (data.profile) setProfile(data.profile);
+        if (data.profile) {
+          setProfile(data.profile);
+          const name = data.profile.name;
+          if (name) setCurrentUser(prev => (prev && prev.username !== name ? { ...prev, username: name } : prev));
+        }
         if (!data.loading) setIsLoading(false);
       },
       onError: err => {
@@ -166,6 +170,7 @@ export function App() {
 
   // 3. Surface any save the cloud rejected instead of failing silently
   useEffect(() => api.onSyncError(msg => setSyncNotice(msg)), []);
+  useEffect(() => api.onTransferComplete(msg => setSyncNotice(msg)), []);
 
   // Native Capacitor Bridge initialization (Android back button, status bar, splash screen)
   useEffect(() => {

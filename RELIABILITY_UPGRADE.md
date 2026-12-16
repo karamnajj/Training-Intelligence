@@ -25,12 +25,22 @@ The screens and features are the same.
    npm run deploy:rules
    ```
    Or paste `firestore.rules` into Firebase Console → Firestore → Rules.
-4. **Render → Environment**: set `GEMINI_API_KEY` (use a freshly generated key). `FIREBASE_PROJECT_ID` is already set in `render.yaml`. `OWNER_EMAIL` is no longer used.
+4. **Render → Environment**: set `GEMINI_API_KEY`. `FIREBASE_PROJECT_ID` is already set in `render.yaml`. `LEGACY_SERVER_URL` defaults to the AI Studio app, so leave it unset. `OWNER_EMAIL` is no longer used.
 
-## Existing users
+## Moving existing users (automatic)
 
-- **Google sign-in users**: nothing changes. Their data was already in Firestore.
-- **Email/password users from the old system**: their accounts lived in the server file, which was wiped regularly. They create the account again with the **same email**, and any workouts the old app saved on that device are uploaded automatically (once, never overwriting cloud data). Backups exported from Settings can be restored with "Import".
+Nobody has to export or import anything. The first time someone signs in to this version:
+
+- **Email/password users** type their usual email and password. The new server checks them against the previous version (the AI Studio app at `LEGACY_SERVER_URL`, by default `https://training-intelligence.ai.studio`). If they match, it creates their Firebase account with the **same password** and copies their workouts, templates, profile and AI chat.
+- **Google users** just sign in with Google. Their data is fetched by their verified Google identity.
+
+Safety rules:
+- Nothing is deleted or changed on the previous version, and nothing already in the cloud is overwritten. A workout in both places keeps the newer copy.
+- Each account is transferred once. It is marked done (with a summary under `legacyServerImport` on the user's Firestore doc) only after the cloud has confirmed every write. If anything fails, it retries at the next sign-in.
+- Data is only released with the old password or a verified Google sign-in. Attempts are capped at 10 per 15 minutes.
+- Known limit: accounts the old version flagged "needs password migration" accepted *any* password there. That hole exists on the old server today, and those accounts carry it over.
+
+**Keep the old AI Studio app running, and do not redeploy it, until everyone has signed in to the new version once.** Redeploying it starts a fresh container and wipes its data file. Host the new version at a different address (e.g. Render). Once everyone has moved, set `LEGACY_SERVER_URL=""` to switch the bridge off.
 
 ## Testing
 
