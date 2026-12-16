@@ -422,6 +422,48 @@ function readAthleteContext(uid: string, body: any): AthleteContext {
   };
 }
 
+/**
+ * Plain-text summary of the athlete's logged training for the AI prompt: recent sessions
+ * with each exercise's sets and best set, plus personal records. Kept compact (sessions are
+ * capped) so long histories don't blow the token budget.
+ */
+function buildHistoryBrief(user: AthleteContext, maxSessions = 40): string {
+  const unit = user.profile?.weightUnit === 'lbs' ? 'lbs' : 'kg';
+  const conv = (kg: number) => (unit === 'lbs' ? Math.round(kg * 2.20462) : Math.round(kg * 10) / 10);
+  const day = (iso?: string) => {
+    const d = new Date(iso || '');
+    return isNaN(d.getTime()) ? 'unknown date' : d.toISOString().slice(0, 10);
+  };
+  const sessions = user.workouts.slice(0, maxSessions).map(w => {
+    const exercises = (Array.isArray(w.exercises) ? w.exercises : []).map(ex => {
+      const sets = (Array.isArray(ex?.sets) ? ex.sets : []).filter(s => s && s.completed !== false);
+      const name = ex?.exerciseName || (ex as any)?.name || ex?.exerciseId || 'Exercise';
+      if (!sets.length) return `${name} (no sets logged)`;
+      const best = sets.reduce((a, b) => ((Number(b.weightKg) || 0) > (Number(a.weightKg) || 0) ? b : a), sets[0]);
+      const weight = Number(best.weightKg) || 0;
+      const top = weight > 0 ? `${conv(weight)}${unit} x ${Number(best.reps) || 0}` : `${Number(best.reps) || 0} reps`;
+      return `${name} ${sets.length} sets (best ${top})`;
+    });
+    const minutes = Math.round((Number(w.durationSeconds) || 0) / 60);
+    const volume = Number(w.totalVolumeKg) || 0;
+    const meta = [minutes ? `${minutes} min` : '', volume ? `${conv(volume)}${unit} volume` : ''].filter(Boolean).join(', ');
+    return `- ${day(w.completedAt || w.startedAt)} ${w.name || 'Workout'}${meta ? ` (${meta})` : ''}: ${exercises.join('; ') || 'no exercises'}`;
+  });
+  const prs = [...user.personalRecords]
+    .sort((a, b) => (Number(b.estimated1RMKg) || 0) - (Number(a.estimated1RMKg) || 0))
+    .slice(0, 30)
+    .map(p => `- ${p.exerciseName}: ${conv(Number(p.maxWeightKg) || 0)}${unit} x ${Number(p.maxReps) || 0} (est. 1RM ${conv(Number(p.estimated1RMKg) || 0)}${unit}, ${day(p.achievedAt)})`);
+  const shown = sessions.length;
+  const lines = [
+    `TRAINING HISTORY (${shown} most recent of ${user.totalWorkouts} logged sessions, newest first, weights in ${unit}):`,
+    shown ? sessions.join('\n') : '- No workouts logged yet.',
+    '',
+    'PERSONAL RECORDS:',
+    prs.length ? prs.join('\n') : '- None yet.'
+  ];
+  return lines.join('\n');
+}
+
 /** Verifies the caller, applies the rate limit and builds their context. Sends the error response itself. */
 async function authorizeAIRequest(req: express.Request, res: express.Response): Promise<AthleteContext | null> {
   const caller = await verifyCaller(req);
@@ -855,7 +897,11 @@ ATHLETE TRAINING CONTEXT:
 - Fresh Recovered Muscle Groups: ${radar.recoveredMuscles.slice(0, 4).map(m => m.name).join(', ') || 'All balanced'}
 - Fatigued / Resting Groups: ${radar.highExposureMuscles.slice(0, 3).map(m => m.name).join(', ') || 'None'}
 - Total Workouts Logged: ${user.totalWorkouts}
-- Last Workout: ${lastWorkout ? `${lastWorkout.name} (${Math.round((lastWorkout.durationSeconds || 0) / 60) || 45} mins)` : 'None yet'}`;
+- Last Workout: ${lastWorkout ? `${lastWorkout.name} (${Math.round((lastWorkout.durationSeconds || 0) / 60) || 45} mins)` : 'None yet'}
+
+${buildHistoryBrief(user)}
+
+You have the athlete's real logged history above. When they ask about their past training, progress, records, volume or what they did on a given day, answer from it with specific dates and numbers. If something they ask about is older than what is listed, say you can see their most recent sessions and records rather than claiming they have no history.`;
 
     // Build clean alternating conversation turns for Gemini
     const sanitizedTurns: Array<{ role: 'user' | 'model'; text: string }> = [];
@@ -1245,6 +1291,9 @@ app.post('/api/ai/workout', async (req, res) => {
 - Intensity/RIR: 1-2 RIR target
 - Current Recovered Groups: ${radar.recoveredMuscles.map((m: any) => m.name).join(', ') || 'All balanced'}
 - Fatigued Groups to Protect: ${radar.highExposureMuscles.map((m: any) => m.name).join(', ') || 'None'}
+
+Use the athlete's recent history to pick sensible working weights and progressions and to avoid repeating the exact same session:
+${buildHistoryBrief(user, 12)}
 
 Available Exercise Catalog:
 ${JSON.stringify(availableExercisesList)}

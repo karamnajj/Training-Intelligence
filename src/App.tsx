@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Workout,
   WorkoutExercise,
@@ -93,6 +93,7 @@ export function App() {
   );
   const [authReady, setAuthReady] = useState(false);
   const [dataEpoch, setDataEpoch] = useState(0);
+  const loadedForUserRef = useRef<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
   // Active workout staging state (restores saved workout data immediately on reload)
@@ -137,13 +138,17 @@ export function App() {
   // 2. Stream that athlete's data (instant from the device cache, then live from the cloud)
   useEffect(() => {
     if (!currentUser) {
+      loadedForUserRef.current = null;
       setProfile(null);
       setWorkouts([]);
       setTemplates([]);
       setIsLoading(!authReady);
       return;
     }
-    setIsLoading(true);
+    // A refresh for the same athlete keeps the current screen; only a new athlete shows the spinner.
+    // (Showing it on refresh unmounted History, whose auto-sync refreshed again: an endless flicker.)
+    const sameAthlete = loadedForUserRef.current === currentUser.id;
+    if (!sameAthlete) setIsLoading(true);
     const unsubscribe = api.subscribeToData({
       onData: data => {
         setWorkouts(data.workouts);
@@ -153,7 +158,10 @@ export function App() {
           const name = data.profile.name;
           if (name) setCurrentUser(prev => (prev && prev.username !== name ? { ...prev, username: name } : prev));
         }
-        if (!data.loading) setIsLoading(false);
+        if (!data.loading) {
+          loadedForUserRef.current = currentUser.id;
+          setIsLoading(false);
+        }
       },
       onError: err => {
         setSyncNotice(`Live sync problem: ${err.message}. Your data on this device is safe.`);
@@ -448,7 +456,7 @@ export function App() {
   const handleManualSyncData = async () => {
     const res = await api.syncAllData().catch((err: any) => ({ success: false, message: err?.message }));
     if (!res.success && res.message) setSyncNotice(res.message);
-    await loadData();
+    // No reload needed: workouts stream live from the cloud.
   };
 
   const handleDeleteWorkout = async (id: string) => {

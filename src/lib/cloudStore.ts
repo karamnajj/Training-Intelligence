@@ -422,6 +422,7 @@ export async function fetchAccountFromServer(uid: string): Promise<{
   templates: WorkoutTemplate[];
   profile: UserProfile | null;
   legacyServerImportedAt: string | null;
+  legacyMovedIds: string[];
   hasChat: boolean;
 }> {
   const [account, workouts, templates, chat] = await Promise.all([
@@ -441,14 +442,28 @@ export async function fetchAccountFromServer(uid: string): Promise<{
     templates: templates.docs.map(d => ({ ...(d.data() as WorkoutTemplate), id: d.data().id || d.id })),
     profile: data.profile ? ({ ...DEFAULT_USER_PROFILE, ...data.profile } as UserProfile) : null,
     legacyServerImportedAt: data.legacyServerImportedAt || null,
+    legacyMovedIds: Array.isArray(data.legacyMovedIds) ? data.legacyMovedIds.filter((x: unknown) => typeof x === 'string') : [],
     hasChat: Boolean(chat?.exists() && Array.isArray(chat.data().messages) && chat.data().messages.length > 0)
   };
 }
 
-export async function markLegacyServerImported(uid: string, summary: Record<string, number | boolean>): Promise<void> {
+/**
+ * Records a finished transfer. movedIds lists every workout ever brought over, so a later
+ * re-check adds only workouts that are new on the previous version and never brings back
+ * one the athlete deleted here.
+ */
+export async function markLegacyServerImported(
+  uid: string,
+  summary: Record<string, number | boolean>,
+  movedIds: string[] = [],
+  recheck = false
+): Promise<void> {
+  const now = new Date().toISOString();
   await setDoc(
     doc(db, 'users', uid),
-    { legacyServerImportedAt: new Date().toISOString(), legacyServerImport: summary },
+    recheck
+      ? { legacyServerCheckedAt: now, legacyServerRecheck: summary, legacyMovedIds: movedIds }
+      : { legacyServerImportedAt: now, legacyServerCheckedAt: now, legacyServerImport: summary, legacyMovedIds: movedIds },
     { merge: true }
   );
 }

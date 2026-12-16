@@ -312,7 +312,7 @@ function aiContext() {
 
 type LegacyListener = (message: string) => void;
 const legacyListeners = new Set<LegacyListener>();
-let legacyRun: Promise<void> | null = null;
+let legacyRun: Promise<TransferResult> | null = null;
 
 function isGoogleUser(u: FirebaseUser): boolean {
   return u.providerData.some(p => p.providerId === 'google.com');
@@ -340,57 +340,104 @@ async function legacyPost<T>(path: string, body: unknown, token?: string): Promi
  * Firestore. Runs once per account (retried on the next sign-in if anything fails) and
  * merges without overwriting: see planBackupImport.
  */
-function transferFromPreviousVersion(password?: string, knownOldAccount = false): Promise<void> {
+interface TransferResult {
+  status: 'moved' | 'nothing-new' | 'not-found' | 'needs-password' | 'disabled' | 'skipped';
+  message?: string;
+}
+
+const LEGACY_RECHECK_KEY = 'training_intel_legacy_checked_at';
+const LEGACY_RECHECK_EVERY_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * Copies the athlete's workouts, templates, profile and AI chat from the old server into
+ * Firestore, merging without overwriting (see planBackupImport). The first run moves
+ * everything; later runs ("re-checks") add only workouts that appeared on the previous
+ * version since, e.g. ones the old app had kept on a phone and uploaded later. Workouts
+ * already moved once are never re-added, so deleting one here keeps it deleted.
+ */
+function transferFromPreviousVersion(password?: string, knownOldAccount = false, manual = false): Promise<TransferResult> {
   if (legacyRun) return legacyRun;
-  legacyRun = (async () => {
+  legacyRun = (async (): Promise<TransferResult> => {
     const u = realUser();
-    if (!u || !u.email) return;
+    if (!u || !u.email) return { status: 'skipped' };
     const uid = u.uid;
+    if (!isGoogleUser(u) && !password) return { status: 'needs-password' }; // email accounts are matched by their old password
+
     const current = await cloud.fetchAccountFromServer(uid);
-    if (current.legacyServerImportedAt) return;
-    if (!isGoogleUser(u) && !password) return; // email accounts are matched by their old password
+    const recheck = Boolean(current.legacyServerImportedAt);
 
     const token = await u.getIdToken();
     const { status, data } = await legacyPost<any>('/legacy/export', { password }, token);
+    if (status === 429) throw new Error(data?.error || 'Too many attempts. Please wait 15 minutes.');
     if (status !== 200) throw new Error(data?.error || `Transfer failed (HTTP ${status})`);
-    if (data.disabled) return;
+    if (data.disabled) return { status: 'disabled' };
     if (!data.found) {
       // Google: no data on the old server. Email: either no old account or a different password.
-      if (isGoogleUser(u)) await cloud.markLegacyServerImported(uid, { found: false });
-      return;
+      if (isGoogleUser(u) && !recheck) await cloud.markLegacyServerImported(uid, { found: false });
+      return { status: 'not-found' };
     }
 
     const archive = storageVault.parseArchive(JSON.stringify(data.archive));
     if (!archive) throw new Error('The previous version sent data in an unexpected format.');
+    const cloudIds = new Set(current.workouts.map(w => cloud.toSafeId(w.id)));
+    const movedBefore = new Set(current.legacyMovedIds);
+    if (recheck) {
+      // Only workouts never moved before; templates/profile/chat were handled the first time.
+      archive.workouts = (archive.workouts || []).filter((w: any) => w && typeof w.id === 'string' && !movedBefore.has(cloud.toSafeId(w.id)) && !cloudIds.has(cloud.toSafeId(w.id)));
+      archive.templates = [];
+      archive.profile = undefined as any;
+    }
     const plan = planBackupImport(archive, current);
 
     const writes: Promise<unknown>[] = [];
     if (plan.workoutsToWrite.length) writes.push(cloud.saveWorkouts(uid, plan.workoutsToWrite));
     for (const t of plan.templatesToWrite) writes.push(cloud.saveTemplate(uid, t));
     if (plan.profileToWrite) writes.push(cloud.saveProfile(uid, u.email, plan.profileToWrite));
-    if (!current.hasChat && Array.isArray(data.chatHistory) && data.chatHistory.length > 0) {
-      writes.push(cloud.saveChatHistory(uid, data.chatHistory));
-    }
-    // Only mark the transfer done once every write is confirmed by the cloud.
+    const chat = Array.isArray(data.chatHistory) ? data.chatHistory : [];
+    const moveChat = !recheck && !current.hasChat && chat.length > 0;
+    if (moveChat) writes.push(cloud.saveChatHistory(uid, chat));
+    // Only record the transfer once every write is confirmed by the cloud.
     await Promise.all(writes);
-    await cloud.markLegacyServerImported(uid, { ...plan.stats, chatMessages: current.hasChat ? 0 : (data.chatHistory || []).length });
+
+    const allMoved = new Set(movedBefore);
+    for (const w of plan.workoutsToWrite) allMoved.add(cloud.toSafeId(w.id));
+    if (!recheck) for (const w of (data.archive.workouts || [])) if (w && typeof w.id === 'string') allMoved.add(cloud.toSafeId(w.id));
+    await cloud.markLegacyServerImported(uid, { ...plan.stats, chatMessages: moveChat ? chat.length : 0 }, [...allMoved], recheck);
+    try { localStorage.setItem(`${LEGACY_RECHECK_KEY}_${uid}`, String(Date.now())); } catch {}
 
     const moved = plan.stats.added + plan.stats.updated;
     if (moved > 0 || plan.stats.profileRestored) {
-      legacyListeners.forEach(l => l(`Moved your data from the previous version: ${describeImport(plan.stats)}`));
+      const message = recheck
+        ? `Found ${plan.stats.added} more workout${plan.stats.added === 1 ? '' : 's'} on the previous version and added ${plan.stats.added === 1 ? 'it' : 'them'} to your history.`
+        : `Moved your data from the previous version: ${describeImport(plan.stats)}`;
+      legacyListeners.forEach(l => l(message));
+      return { status: 'moved', message };
     }
+    return { status: 'nothing-new', message: 'Everything from the previous version is already here.' };
   })()
-    .catch(err => {
+    .catch((err): TransferResult => {
       console.warn('[Transfer] Will retry next sign-in:', err);
+      if (manual) throw err;
       // Only worry the athlete when we know they have data on the previous version.
       const u = realUser();
-      if (!knownOldAccount && !(u && isGoogleUser(u))) return;
-      syncErrorListeners.forEach(l => l(`Couldn't finish moving your data from the previous version yet (${err?.message || err}). Nothing was lost — it will retry next time you sign in.`));
+      if (knownOldAccount || (u && isGoogleUser(u))) {
+        syncErrorListeners.forEach(l => l(`Couldn't finish moving your data from the previous version yet (${err?.message || err}). Nothing was lost — it will retry next time you sign in.`));
+      }
+      return { status: 'skipped' };
     })
     .finally(() => {
       legacyRun = null;
     });
   return legacyRun;
+}
+
+/** Google accounts: look for new workouts on the previous version now and then (cheap, silent). */
+function maybeRecheckPreviousVersion(uid: string): void {
+  try {
+    const last = Number(localStorage.getItem(`${LEGACY_RECHECK_KEY}_${uid}`) || 0);
+    if (Date.now() - last < LEGACY_RECHECK_EVERY_MS) return;
+  } catch {}
+  transferFromPreviousVersion();
 }
 
 /** Old (pre-Firebase) email account? Checks the email + password against the previous version. */
@@ -555,6 +602,36 @@ export const api = {
     }
   },
 
+  /**
+   * Looks on the previous version for workouts that aren't here yet and adds them.
+   * Email accounts need the password they used on the previous version.
+   */
+  async recheckPreviousVersion(oldPassword?: string): Promise<string> {
+    const u = realUser();
+    if (!u) throw new Error('Please sign in first.');
+    const r = await transferFromPreviousVersion(oldPassword?.trim() || undefined, true, true);
+    switch (r.status) {
+      case 'moved':
+      case 'nothing-new':
+        return r.message || 'Done.';
+      case 'needs-password':
+        throw new Error('Enter the password you used on the previous version.');
+      case 'not-found':
+        throw new Error(isGoogleUser(u)
+          ? 'No account for this Google address was found on the previous version.'
+          : 'That password doesn\'t match your account on the previous version.');
+      case 'disabled':
+        throw new Error('Moving data from the previous version has been switched off.');
+      default:
+        throw new Error('Could not check the previous version right now. Please try again.');
+    }
+  },
+
+  usesGoogleSignIn(): boolean {
+    const u = realUser();
+    return Boolean(u && isGoogleUser(u));
+  },
+
   /** Called once with a summary after data is moved from the previous version. */
   onTransferComplete(listener: (message: string) => void): () => void {
     legacyListeners.add(listener);
@@ -625,7 +702,7 @@ export const api = {
       .ensureAthleteAccount(uid, email, formatAthleteName(u.displayName, email))
       .then(() => cloud.importLegacyDeviceData(uid, email))
       .then(n => {
-        if (isGoogleUser(u)) transferFromPreviousVersion();
+        if (isGoogleUser(u)) maybeRecheckPreviousVersion(u.uid);
         return n;
       })
       .then(n => {
