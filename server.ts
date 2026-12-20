@@ -215,7 +215,7 @@ function seedPrimaryUserAccounts() {
       focusMuscles: ['latissimus_dorsi', 'chest_upper', 'chest_mid', 'hamstrings']
     };
 
-    const { hash, salt } = hashPassword('REDACTED');
+    const { hash, salt } = hashPassword(crypto.randomBytes(32).toString('hex'));
 
     guestAccount = {
       id: guestId,
@@ -240,7 +240,7 @@ function seedPrimaryUserAccounts() {
     guestAccount.workouts = showcaseWorkouts;
     guestAccount.personalRecords = showcasePRs;
     if (!guestAccount.passwordHash) {
-      const { hash, salt } = hashPassword(guestAccount.password || 'REDACTED');
+      const { hash, salt } = hashPassword(crypto.randomBytes(32).toString('hex'));
       guestAccount.passwordHash = hash;
       guestAccount.passwordSalt = salt;
     }
@@ -267,7 +267,6 @@ function seedPrimaryUserAccounts() {
       karamAccount.email = ownerEmail;
     }
     if (
-      karamAccount.password === 'REDACTED' ||
       karamAccount.passwordHash === '4eda0d34acbf0a5fa8aedbe606cf36ef0f29de2ec57f6ced711bd6cb62348ca08ba6ad8dad66ca34718dbeb60e343b8911ca479ebe94567639acee6a2421c85d'
     ) {
       delete karamAccount.password;
@@ -495,17 +494,6 @@ function saveDatabaseToDisk() {
     // 2. Atomic write to temporary file then rename
     fs.writeFileSync(tempFile, serialized, 'utf-8');
     fs.renameSync(tempFile, primaryFile);
-
-    // 3. Mirror to dist/data if dist exists so production builds retain state
-    const distDir = path.join(process.cwd(), 'dist');
-    if (fs.existsSync(distDir)) {
-      const distDataDir = path.join(distDir, 'data');
-      if (!fs.existsSync(distDataDir)) {
-        fs.mkdirSync(distDataDir, { recursive: true });
-      }
-      fs.writeFileSync(path.join(distDataDir, 'database.json'), serialized, 'utf-8');
-      fs.writeFileSync(path.join(distDataDir, 'database.backup.json'), serialized, 'utf-8');
-    }
   } catch (err) {
     console.error('Error saving database to disk:', err);
     // Direct fallback write
@@ -593,7 +581,7 @@ function createOrRestoreUserAccount(id: string, email?: string): UserAccount {
 
   // Truly a new user account: create initial container with strictly isolated empty workouts and PRs
   const namePart = formatAthleteName(null, cleanEmail);
-  const { hash, salt } = hashPassword('REDACTED');
+  const { hash, salt } = hashPassword(crypto.randomBytes(32).toString('hex'));
   const newAccount: UserAccount = {
     id,
     email: cleanEmail,
@@ -1003,7 +991,6 @@ app.post('/api/auth/login', (req, res) => {
 
     const needsMigration = Boolean(
       foundAccount.needsPasswordMigration || 
-      foundAccount.password === 'REDACTED' || 
       !foundAccount.passwordHash ||
       foundAccount.passwordHash === '4eda0d34acbf0a5fa8aedbe606cf36ef0f29de2ec57f6ced711bd6cb62348ca08ba6ad8dad66ca34718dbeb60e343b8911ca479ebe94567639acee6a2421c85d'
     );
@@ -1216,7 +1203,7 @@ app.post('/api/auth/guest', (req, res) => {
         notes: 'Guest reviewer account with seeded training history, 1RM personal records, and 2D anatomical recovery data.'
       };
 
-      const { hash, salt } = hashPassword('REDACTED');
+      const { hash, salt } = hashPassword(crypto.randomBytes(32).toString('hex'));
 
       guestAccount = {
         id: guestId,
@@ -2841,6 +2828,22 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
+    // dist/ is public: never serve server code or stored user data from it
+    app.use((req, res, next) => {
+      let p: string;
+      try {
+        // Decode first so encoded paths such as /%64ata/ cannot slip past
+        p = path.posix.normalize(decodeURIComponent(req.path)).toLowerCase();
+      } catch {
+        res.status(400).end();
+        return;
+      }
+      if (p === '/data' || p.startsWith('/data/') || p.startsWith('/server.cjs')) {
+        res.status(404).end();
+        return;
+      }
+      next();
+    });
     app.use(express.static(distPath));
     app.get('*', (req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));

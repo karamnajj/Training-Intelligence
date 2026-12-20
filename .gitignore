@@ -18,3 +18,10 @@ id_rsa*
 .env.local
 .env.*.local
 
+
+# User data and server bundles: never commit
+data/
+android/app/src/main/assets/public/data/
+android/app/src/main/assets/public/server.cjs*
+ios/App/App/public/data/
+ios/App/App/public/server.cjs*
