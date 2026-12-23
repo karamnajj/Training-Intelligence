@@ -183,6 +183,100 @@ export const WORKOUT_TEMPLATES: WorkoutTemplate[] = [
         restSeconds: 120
       }
     ]
+  },
+  {
+    id: 'template_arms_bicep_hypertrophy',
+    name: 'Arms & Bicep Hypertrophy (Dumbbells & Cables)',
+    description: 'High-intensity arm workout combining standing dumbbell bicep curls, standing cable curls, and triceps loading.',
+    category: 'Hypertrophy',
+    estimatedMinutes: 45,
+    exercises: [
+      {
+        exerciseId: 'standing_dumbbell_bicep_curl',
+        exerciseName: 'Standing Dumbbell Bicep Curl',
+        sets: 3,
+        repMin: 8,
+        repMax: 10,
+        restSeconds: 90,
+        notes: 'Supinate wrists at the apex and squeeze bicep peaks.'
+      },
+      {
+        exerciseId: 'cable_bicep_curl',
+        exerciseName: 'Cable Bicep Curl (Standing)',
+        sets: 3,
+        repMin: 10,
+        repMax: 12,
+        restSeconds: 75,
+        notes: 'Continuous cable tension through full stretch and lockout.'
+      },
+      {
+        exerciseId: 'incline_dumbbell_curl',
+        exerciseName: 'Incline Dumbbell Curl',
+        sets: 3,
+        repMin: 10,
+        repMax: 12,
+        restSeconds: 90
+      },
+      {
+        exerciseId: 'triceps_rope_pushdown',
+        exerciseName: 'Cable Triceps Pushdown',
+        sets: 3,
+        repMin: 10,
+        repMax: 12,
+        restSeconds: 75
+      }
+    ]
+  },
+  {
+    id: 'template_back_wide_narrow_rows',
+    name: 'Back Thickness & Width (Narrow & Wide Rows)',
+    description: 'Complete back builder targeting lower lats, rhomboids, and rear delts with narrow and wide grip seated rows.',
+    category: 'Hypertrophy',
+    estimatedMinutes: 50,
+    exercises: [
+      {
+        exerciseId: 'seated_cable_row_narrow',
+        exerciseName: 'Seated Cable Row (Narrow Grip)',
+        sets: 3,
+        repMin: 8,
+        repMax: 10,
+        restSeconds: 120,
+        notes: 'V-bar grip pulled tight into belly button for lower/mid lats.'
+      },
+      {
+        exerciseId: 'seated_cable_row_wide',
+        exerciseName: 'Seated Cable Row (Wide Grip)',
+        sets: 3,
+        repMin: 10,
+        repMax: 12,
+        restSeconds: 90,
+        notes: 'Wide bar pulled to lower chest with flared elbows for upper back and rear delts.'
+      },
+      {
+        exerciseId: 'lat_pulldown',
+        exerciseName: 'Lat Pulldown (Wide/Neutral Grip)',
+        sets: 3,
+        repMin: 8,
+        repMax: 10,
+        restSeconds: 120
+      },
+      {
+        exerciseId: 'standing_dumbbell_bicep_curl',
+        exerciseName: 'Standing Dumbbell Bicep Curl',
+        sets: 3,
+        repMin: 8,
+        repMax: 10,
+        restSeconds: 90
+      },
+      {
+        exerciseId: 'cable_bicep_curl',
+        exerciseName: 'Cable Bicep Curl (Standing)',
+        sets: 3,
+        repMin: 10,
+        repMax: 12,
+        restSeconds: 75
+      }
+    ]
   }
 ];
 
@@ -409,8 +503,8 @@ export function getGuestShowcaseWorkouts(refDate: Date = new Date()): Workout[] 
         },
         {
           id: 'alex_ex_5',
-          exerciseId: 'seated_cable_row',
-          exerciseName: 'Seated Cable Row',
+          exerciseId: 'seated_cable_row_narrow',
+          exerciseName: 'Seated Cable Row (Narrow Grip)',
           notes: 'Full scapular retraction and mid-back squeeze',
           sets: [
             { id: 'as13', setNumber: 1, type: 'normal', weightKg: 75, reps: 10, completed: true, rpe: 8 },

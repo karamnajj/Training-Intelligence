@@ -2,8 +2,14 @@ import React, { useState } from 'react';
 import { MuscleId, MuscleExposureData } from '../../types';
 import { BodyMapSVG } from './BodyMapSVG';
 import { MuscleDetailModal } from './MuscleDetailModal';
-import { MUSCLE_CATALOG, FRESHNESS_COLORS, formatTimeSinceTraining } from '../../lib/muscleMath';
-import { Dumbbell, Sparkles, ChevronRight, Info } from 'lucide-react';
+import {
+  MUSCLE_CATALOG,
+  FRESHNESS_COLORS,
+  formatTimeSinceTraining,
+  getRecoveryPercentage,
+  getEffectiveMuscleData
+} from '../../lib/muscleMath';
+import { Dumbbell, ChevronRight, X } from 'lucide-react';
 
 interface BodyMapProps {
   musclesData: Record<MuscleId, MuscleExposureData>;
@@ -17,7 +23,7 @@ export const BodyMap: React.FC<BodyMapProps> = ({
   musclesData,
   onTrainMuscle,
   className = '',
-  defaultView = 'front',
+  defaultView = 'both',
   hideHeader = false
 }) => {
   const [activeView, setActiveView] = useState<'front' | 'back' | 'both'>(defaultView);
@@ -26,20 +32,21 @@ export const BodyMap: React.FC<BodyMapProps> = ({
   const [modalMuscle, setModalMuscle] = useState<MuscleId | null>(null);
 
   const activeMuscleId = hoveredMuscle || selectedMuscle;
-  const activeData = activeMuscleId ? musclesData[activeMuscleId] : null;
+  const activeData = activeMuscleId ? getEffectiveMuscleData(activeMuscleId, musclesData) : null;
   const activeInfo = activeMuscleId ? MUSCLE_CATALOG[activeMuscleId] : null;
 
-  // Approximate recovery percentage from freshness status & days since training
-  const getRecoveryPercentage = (data?: MuscleExposureData | null): number => {
-    if (!data) return 100;
-    if (data.freshnessStatus === 'fresh' || data.freshnessStatus === 'untrained') return 100;
-    if (data.freshnessStatus === 'moderate') return 70;
-    if (data.freshnessStatus === 'recently_trained') return 40;
-    if (data.freshnessStatus === 'high_recent_exposure') return 20;
-    return 100;
-  };
-
   const recoveryPct = getRecoveryPercentage(activeData);
+
+  const handleSelectMuscle = (id: MuscleId) => {
+    // If clicking on already selected muscle, toggle/declick off!
+    if (selectedMuscle === id) {
+      setSelectedMuscle(null);
+      setModalMuscle(null);
+    } else {
+      setSelectedMuscle(id);
+      setModalMuscle(id);
+    }
+  };
 
   return (
     <div className={`relative flex flex-col items-center w-full ${className}`}>
@@ -93,46 +100,44 @@ export const BodyMap: React.FC<BodyMapProps> = ({
       </div>
 
       {/* 2. Fitbod High-Precision Body Canvas */}
-      <div className="w-full flex items-center justify-center py-2 relative">
-        <div className="w-full max-w-xl flex items-center justify-center gap-6 sm:gap-10">
+      <div
+        className="w-full flex items-center justify-center py-2 relative"
+        onClick={() => {
+          setSelectedMuscle(null);
+          setHoveredMuscle(null);
+        }}
+      >
+        <div className="w-full max-w-2xl flex flex-col md:flex-row items-center justify-center gap-8 md:gap-12">
           {(activeView === 'front' || activeView === 'both') && (
-            <div className="flex-1 max-w-[240px] flex flex-col items-center">
-              {activeView === 'both' && (
-                <span className="text-[10px] font-black uppercase tracking-widest text-slate-400 dark:text-slate-500 mb-1">
-                  Anterior (Front)
-                </span>
-              )}
+            <div className="w-full max-w-[270px] sm:max-w-[290px] md:max-w-[240px] flex flex-col items-center">
+              <span className="text-[11px] font-black uppercase tracking-widest text-slate-400 dark:text-slate-500 mb-2 flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
+                Front View
+              </span>
               <BodyMapSVG
                 view="front"
                 musclesData={musclesData}
                 selectedMuscle={selectedMuscle}
                 hoveredMuscle={hoveredMuscle}
                 onHoverMuscle={setHoveredMuscle}
-                onSelectMuscle={id => {
-                  setSelectedMuscle(id);
-                  setModalMuscle(id);
-                }}
+                onSelectMuscle={handleSelectMuscle}
               />
             </div>
           )}
 
           {(activeView === 'back' || activeView === 'both') && (
-            <div className="flex-1 max-w-[240px] flex flex-col items-center">
-              {activeView === 'both' && (
-                <span className="text-[10px] font-black uppercase tracking-widest text-slate-400 dark:text-slate-500 mb-1">
-                  Posterior (Back)
-                </span>
-              )}
+            <div className="w-full max-w-[270px] sm:max-w-[290px] md:max-w-[240px] flex flex-col items-center">
+              <span className="text-[11px] font-black uppercase tracking-widest text-slate-400 dark:text-slate-500 mb-2 flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-indigo-500" />
+                Back View
+              </span>
               <BodyMapSVG
                 view="back"
                 musclesData={musclesData}
                 selectedMuscle={selectedMuscle}
                 hoveredMuscle={hoveredMuscle}
                 onHoverMuscle={setHoveredMuscle}
-                onSelectMuscle={id => {
-                  setSelectedMuscle(id);
-                  setModalMuscle(id);
-                }}
+                onSelectMuscle={handleSelectMuscle}
               />
             </div>
           )}
@@ -191,15 +196,26 @@ export const BodyMap: React.FC<BodyMapProps> = ({
                   <span>Train</span>
                 </button>
               )}
-              <div className="w-7 h-7 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-white">
-                <ChevronRight className="w-4 h-4" />
-              </div>
+              <button
+                type="button"
+                onClick={e => {
+                  e.stopPropagation();
+                  setSelectedMuscle(null);
+                  setHoveredMuscle(null);
+                  setModalMuscle(null);
+                }}
+                className="w-7 h-7 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                title="Deselect muscle"
+                aria-label="Deselect muscle"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
           </div>
         ) : (
           <div className="p-3 rounded-2xl bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200/60 dark:border-slate-800/60 text-center text-xs text-slate-500 dark:text-slate-400 flex items-center justify-center gap-2">
             <span className="w-1.5 h-1.5 rounded-full bg-slate-400 dark:bg-slate-600" />
-            <span>Tap any muscle group to inspect live biological recovery</span>
+            <span>Hover or tap any muscle group to inspect live biological recovery</span>
           </div>
         )}
       </div>
@@ -212,11 +228,15 @@ export const BodyMap: React.FC<BodyMapProps> = ({
         </div>
         <div className="flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-full bg-amber-500 shadow-xs shadow-amber-500/50" />
-          <span className="font-semibold text-slate-700 dark:text-slate-300">Moderate</span>
+          <span className="font-semibold text-slate-700 dark:text-slate-300">Moderate (70%)</span>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <span className="w-2.5 h-2.5 rounded-full bg-orange-500 shadow-xs shadow-orange-500/50" />
+          <span className="font-semibold text-slate-700 dark:text-slate-300">Recently Trained (40%)</span>
         </div>
         <div className="flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shadow-xs shadow-rose-500/50" />
-          <span className="font-semibold text-slate-700 dark:text-slate-300">Fatigued</span>
+          <span className="font-semibold text-slate-700 dark:text-slate-300">Fatigued (20%)</span>
         </div>
         <div className="flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-full bg-slate-400 dark:bg-slate-600" />
@@ -228,8 +248,11 @@ export const BodyMap: React.FC<BodyMapProps> = ({
       {modalMuscle && (
         <MuscleDetailModal
           muscleId={modalMuscle}
-          muscleData={musclesData[modalMuscle]}
-          onClose={() => setModalMuscle(null)}
+          muscleData={getEffectiveMuscleData(modalMuscle, musclesData) || musclesData[modalMuscle]}
+          onClose={() => {
+            setModalMuscle(null);
+            setSelectedMuscle(null);
+          }}
           onSelectForWorkout={onTrainMuscle}
         />
       )}

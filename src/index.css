@@ -31,38 +31,187 @@ input, textarea, [contenteditable="true"] {
 
 /* 1. Monochrome Noir (Black & White Minimalist) */
 [data-palette="monochrome"] {
-  --color-blue-50: #fafafa;
-  --color-blue-100: #f4f4f5;
-  --color-blue-200: #e4e4e7;
-  --color-blue-300: #d4d4d8;
-  --color-blue-400: #a1a1aa;
-  --color-blue-500: #71717a;
-  --color-blue-600: #18181b;
-  --color-blue-700: #09090b;
+  --color-blue-50: #f4f4f5;
+  --color-blue-100: #e4e4e7;
+  --color-blue-200: #d4d4d8;
+  --color-blue-300: #a1a1aa;
+  --color-blue-400: #71717a;
+  --color-blue-500: #27272a;
+  --color-blue-600: #09090b;
+  --color-blue-700: #000000;
   --color-blue-800: #000000;
   --color-blue-900: #000000;
   --color-blue-950: #000000;
 }
+
 html.dark[data-palette="monochrome"],
-.dark [data-palette="monochrome"],
-[data-palette="monochrome"].dark {
+html[data-palette="monochrome"].dark,
+[data-palette="monochrome"].dark,
+.dark[data-palette="monochrome"],
+.dark [data-palette="monochrome"] {
   --color-slate-950: #000000;
-  --color-slate-900: #0c0c0e;
-  --color-slate-800: #18181b;
-  --color-slate-700: #27272a;
+  --color-slate-900: #09090b;
+  --color-slate-800: #141417;
+  --color-slate-700: #222227;
+  --color-blue-50: #18181b;
+  --color-blue-100: #27272a;
+  --color-blue-200: #3f3f46;
+  --color-blue-300: #71717a;
   --color-blue-400: #ffffff;
   --color-blue-500: #f4f4f5;
   --color-blue-600: #ffffff;
   --color-blue-700: #e4e4e7;
+  --color-blue-800: #d4d4d8;
+  --color-blue-900: #a1a1aa;
+  --color-blue-950: #18181b;
 }
-html.dark[data-palette="monochrome"] button.bg-blue-600,
-html.dark[data-palette="monochrome"] .bg-blue-600.text-white,
-html.dark[data-palette="monochrome"] a.bg-blue-600 {
+
+/* In dark monochrome, solid white buttons/badges MUST have bold jet black text and icons */
+html.dark[data-palette="monochrome"] .bg-blue-600,
+html[data-palette="monochrome"].dark .bg-blue-600,
+.dark[data-palette="monochrome"] .bg-blue-600,
+[data-palette="monochrome"].dark .bg-blue-600,
+.dark [data-palette="monochrome"] .bg-blue-600,
+html.dark[data-palette="monochrome"] .bg-blue-500,
+html[data-palette="monochrome"].dark .bg-blue-500,
+.dark[data-palette="monochrome"] .bg-blue-500,
+[data-palette="monochrome"].dark .bg-blue-500,
+.dark [data-palette="monochrome"] .bg-blue-500,
+html.dark[data-palette="monochrome"] #fitbod-start-workout-main-btn,
+[data-palette="monochrome"].dark #fitbod-start-workout-main-btn {
+  background-color: #ffffff !important;
   color: #000000 !important;
 }
-html.dark[data-palette="monochrome"] .text-blue-600,
-html.dark[data-palette="monochrome"] .text-blue-400 {
+
+/* Override all descendant text, headings, divs, spans, and labels inside solid white buttons */
+html.dark[data-palette="monochrome"] .bg-blue-600 *,
+html[data-palette="monochrome"].dark .bg-blue-600 *,
+.dark[data-palette="monochrome"] .bg-blue-600 *,
+[data-palette="monochrome"].dark .bg-blue-600 *,
+.dark [data-palette="monochrome"] .bg-blue-600 *,
+html.dark[data-palette="monochrome"] .bg-blue-500 *,
+html[data-palette="monochrome"].dark .bg-blue-500 *,
+.dark[data-palette="monochrome"] .bg-blue-500 *,
+[data-palette="monochrome"].dark .bg-blue-500 *,
+.dark [data-palette="monochrome"] .bg-blue-500 *,
+html.dark[data-palette="monochrome"] #fitbod-start-workout-main-btn *,
+[data-palette="monochrome"].dark #fitbod-start-workout-main-btn *,
+html.dark[data-palette="monochrome"] .bg-blue-600 .text-white,
+html[data-palette="monochrome"].dark .bg-blue-600 .text-white,
+.dark[data-palette="monochrome"] .bg-blue-600 .text-white,
+[data-palette="monochrome"].dark .bg-blue-600 .text-white,
+html.dark[data-palette="monochrome"] #fitbod-start-workout-main-btn .text-white,
+[data-palette="monochrome"].dark #fitbod-start-workout-main-btn .text-white {
+  color: #000000 !important;
+}
+
+/* Override sub-labels and secondary descriptions inside white buttons to readable dark charcoal */
+html.dark[data-palette="monochrome"] .bg-blue-600 .text-blue-100,
+html.dark[data-palette="monochrome"] .bg-blue-600 .text-blue-200,
+html.dark[data-palette="monochrome"] .bg-blue-600 .text-blue-300,
+html[data-palette="monochrome"].dark .bg-blue-600 .text-blue-100,
+html[data-palette="monochrome"].dark .bg-blue-600 .text-blue-200,
+html[data-palette="monochrome"].dark .bg-blue-600 .text-blue-300,
+.dark[data-palette="monochrome"] .bg-blue-600 .text-blue-100,
+.dark[data-palette="monochrome"] .bg-blue-600 .text-blue-200,
+.dark[data-palette="monochrome"] .bg-blue-600 .text-blue-300,
+[data-palette="monochrome"].dark .bg-blue-600 .text-blue-100,
+[data-palette="monochrome"].dark .bg-blue-600 .text-blue-200,
+[data-palette="monochrome"].dark .bg-blue-600 .text-blue-300,
+html.dark[data-palette="monochrome"] #fitbod-start-workout-main-btn .text-blue-100,
+[data-palette="monochrome"].dark #fitbod-start-workout-main-btn .text-blue-100 {
+  color: #3f3f46 !important;
+}
+
+/* Override SVGs & icons inside white buttons */
+html.dark[data-palette="monochrome"] .bg-blue-600 svg,
+html[data-palette="monochrome"].dark .bg-blue-600 svg,
+.dark[data-palette="monochrome"] .bg-blue-600 svg,
+[data-palette="monochrome"].dark .bg-blue-600 svg,
+.dark [data-palette="monochrome"] .bg-blue-600 svg,
+html.dark[data-palette="monochrome"] .bg-blue-500 svg,
+html[data-palette="monochrome"].dark .bg-blue-500 svg,
+.dark[data-palette="monochrome"] .bg-blue-500 svg,
+[data-palette="monochrome"].dark .bg-blue-500 svg,
+.dark [data-palette="monochrome"] .bg-blue-500 svg,
+html.dark[data-palette="monochrome"] #fitbod-start-workout-main-btn svg,
+[data-palette="monochrome"].dark #fitbod-start-workout-main-btn svg {
+  stroke: #000000 !important;
+  color: #000000 !important;
+}
+
+html.dark[data-palette="monochrome"] .bg-blue-600 svg.fill-current,
+html[data-palette="monochrome"].dark .bg-blue-600 svg.fill-current,
+.dark[data-palette="monochrome"] .bg-blue-600 svg.fill-current,
+[data-palette="monochrome"].dark .bg-blue-600 svg.fill-current,
+.dark [data-palette="monochrome"] .bg-blue-600 svg.fill-current,
+html.dark[data-palette="monochrome"] #fitbod-start-workout-main-btn svg.fill-current,
+[data-palette="monochrome"].dark #fitbod-start-workout-main-btn svg.fill-current {
+  fill: #000000 !important;
+}
+
+/* Icon badge boxes & subtle tags inside white buttons */
+html.dark[data-palette="monochrome"] .bg-blue-600 .bg-white\/20,
+html.dark[data-palette="monochrome"] .bg-blue-600 .bg-white\/15,
+html.dark[data-palette="monochrome"] .bg-blue-600 .bg-white\/10,
+html[data-palette="monochrome"].dark .bg-blue-600 .bg-white\/20,
+html[data-palette="monochrome"].dark .bg-blue-600 .bg-white\/15,
+html[data-palette="monochrome"].dark .bg-blue-600 .bg-white\/10,
+.dark[data-palette="monochrome"] .bg-blue-600 .bg-white\/20,
+.dark[data-palette="monochrome"] .bg-blue-600 .bg-white\/15,
+.dark[data-palette="monochrome"] .bg-blue-600 .bg-white\/10,
+[data-palette="monochrome"].dark .bg-blue-600 .bg-white\/20,
+[data-palette="monochrome"].dark .bg-blue-600 .bg-white\/15,
+[data-palette="monochrome"].dark .bg-blue-600 .bg-white\/10,
+.dark [data-palette="monochrome"] .bg-blue-600 .bg-white\/20,
+.dark [data-palette="monochrome"] .bg-blue-600 .bg-white\/15,
+.dark [data-palette="monochrome"] .bg-blue-600 .bg-white\/10 {
+  background-color: rgba(0, 0, 0, 0.08) !important;
+  color: #000000 !important;
+}
+
+/* Hover state on white buttons */
+html.dark[data-palette="monochrome"] .bg-blue-600:hover,
+html[data-palette="monochrome"].dark .bg-blue-600:hover,
+.dark[data-palette="monochrome"] .bg-blue-600:hover,
+[data-palette="monochrome"].dark .bg-blue-600:hover,
+.dark [data-palette="monochrome"] .bg-blue-600:hover {
+  background-color: #e4e4e7 !important;
+}
+
+/* In light monochrome, black buttons have pure white text and icons */
+html:not(.dark)[data-palette="monochrome"] .bg-blue-600,
+html:not(.dark)[data-palette="monochrome"] .bg-blue-600 * {
   color: #ffffff !important;
+}
+html:not(.dark)[data-palette="monochrome"] .bg-blue-600 svg {
+  stroke: #ffffff !important;
+}
+html:not(.dark)[data-palette="monochrome"] .bg-blue-600 svg.fill-current {
+  fill: #ffffff !important;
+}
+html:not(.dark)[data-palette="monochrome"] .bg-blue-600 .text-blue-100,
+html:not(.dark)[data-palette="monochrome"] .bg-blue-600 .text-blue-200 {
+  color: #d4d4d8 !important;
+}
+
+/* Text links / accent text outside buttons in monochrome */
+html.dark[data-palette="monochrome"] .text-blue-600,
+html.dark[data-palette="monochrome"] .text-blue-500,
+html.dark[data-palette="monochrome"] .text-blue-400,
+[data-palette="monochrome"].dark .text-blue-600,
+[data-palette="monochrome"].dark .text-blue-500,
+[data-palette="monochrome"].dark .text-blue-400 {
+  color: #ffffff !important;
+}
+
+html:not(.dark)[data-palette="monochrome"] .text-blue-600,
+html:not(.dark)[data-palette="monochrome"] .text-blue-500,
+html:not(.dark)[data-palette="monochrome"] .text-blue-400,
+[data-palette="monochrome"]:not(.dark) .text-blue-600,
+[data-palette="monochrome"]:not(.dark) .text-blue-500,
+[data-palette="monochrome"]:not(.dark) .text-blue-400 {
+  color: #09090b !important;
 }
 
 /* 2. Shades of Green (Forest & Neon Emerald) */

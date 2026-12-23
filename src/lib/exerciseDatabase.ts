@@ -313,6 +313,27 @@ export const EXERCISE_DATABASE: Exercise[] = [
     tips: ['Drive elbows straight down towards your back pockets.']
   },
   {
+    id: 'lat_pulldown_machine',
+    name: 'Lat Pulldown Machine',
+    category: 'back',
+    movementPattern: 'pull_vertical',
+    equipment: 'machine',
+    mechanics: 'compound',
+    description: 'Plate-loaded or selectorized vertical lat pulldown machine with guided lever arms that isolate the latissimus dorsi and upper back with high stability.',
+    muscles: [
+      { muscleId: 'latissimus_dorsi', role: 'PRIMARY', contributionFactor: 1.0 },
+      { muscleId: 'rhomboids', role: 'SECONDARY', contributionFactor: 0.6 },
+      { muscleId: 'biceps', role: 'SECONDARY', contributionFactor: 0.6 },
+      { muscleId: 'posterior_deltoid', role: 'SECONDARY', contributionFactor: 0.35 },
+      { muscleId: 'forearms', role: 'SECONDARY', contributionFactor: 0.25 }
+    ],
+    tips: [
+      'Adjust the thigh pad snugly so your hips stay anchored throughout the pull.',
+      'Depress your shoulder blades first, then drive your elbows down toward your sides.',
+      'Control the ascent to a full overhead lat stretch without shrugging at the top.'
+    ]
+  },
+  {
     id: 'pull_ups',
     name: 'Pull-Ups / Chin-Ups',
     category: 'back',
@@ -343,21 +364,47 @@ export const EXERCISE_DATABASE: Exercise[] = [
     ]
   },
   {
-    id: 'seated_cable_row',
-    name: 'Seated Cable Row (Close / Wide)',
+    id: 'seated_cable_row_narrow',
+    name: 'Seated Cable Row (Narrow Grip)',
     category: 'back',
     movementPattern: 'pull_horizontal',
     equipment: 'cable',
     mechanics: 'compound',
-    description: 'Smooth horizontal pull targeting mid-back thickness, rhomboids, and latissimus dorsi.',
+    description: 'Close-grip horizontal cable row using a V-bar or neutral handle, driving elbows tight along the ribcage into the lower abdomen to heavily overload the latissimus dorsi and mid-back thickness.',
     muscles: [
-      { muscleId: 'latissimus_dorsi', role: 'PRIMARY', contributionFactor: 0.95 },
-      { muscleId: 'rhomboids', role: 'PRIMARY', contributionFactor: 0.95 },
-      { muscleId: 'biceps', role: 'SECONDARY', contributionFactor: 0.5 },
+      { muscleId: 'latissimus_dorsi', role: 'PRIMARY', contributionFactor: 1.0 },
+      { muscleId: 'rhomboids', role: 'PRIMARY', contributionFactor: 0.85 },
+      { muscleId: 'biceps', role: 'SECONDARY', contributionFactor: 0.6 },
+      { muscleId: 'forearms', role: 'SECONDARY', contributionFactor: 0.35 },
       { muscleId: 'spinal_erectors', role: 'STABILIZER', contributionFactor: 0.4 }
+    ],
+    tips: [
+      'Attach a close-grip V-bar attachment to the low pulley.',
+      'Pull into your lower abdomen / navel while keeping elbows tight to your sides.',
+      'Squeeze the lats at peak contraction without leaning excessively back.'
     ]
   },
-
+  {
+    id: 'seated_cable_row_wide',
+    name: 'Seated Cable Row (Wide Grip)',
+    category: 'back',
+    movementPattern: 'pull_horizontal',
+    equipment: 'cable',
+    mechanics: 'compound',
+    description: 'Wide-grip horizontal cable row using a wide straight or lat bar with flared elbows, pulling into the sternum to heavily target the upper back, rhomboids, middle trapezius, and posterior deltoids.',
+    muscles: [
+      { muscleId: 'rhomboids', role: 'PRIMARY', contributionFactor: 1.0 },
+      { muscleId: 'posterior_deltoid', role: 'PRIMARY', contributionFactor: 0.85 },
+      { muscleId: 'latissimus_dorsi', role: 'PRIMARY', contributionFactor: 0.8 },
+      { muscleId: 'biceps', role: 'SECONDARY', contributionFactor: 0.5 },
+      { muscleId: 'spinal_erectors', role: 'STABILIZER', contributionFactor: 0.4 }
+    ],
+    tips: [
+      'Attach a wide lat or straight bar with an overhand grip slightly wider than shoulders.',
+      'Pull horizontally towards your lower chest/sternum with elbows flared at roughly 45-60 degrees.',
+      'Retract your scapulae firmly on every repetition for maximum upper-back thickness.'
+    ]
+  },
   // LEGS — QUADS, HAMSTRINGS, GLUTES, CALVES
   {
     id: 'barbell_back_squat',
@@ -490,6 +537,43 @@ export const EXERCISE_DATABASE: Exercise[] = [
       { muscleId: 'forearms', role: 'SECONDARY', contributionFactor: 0.4 }
     ],
     tips: ['Keep elbows pinned at sides; do not sway torso.']
+  },
+  {
+    id: 'standing_dumbbell_bicep_curl',
+    name: 'Standing Dumbbell Bicep Curl',
+    category: 'arms',
+    movementPattern: 'isolation',
+    equipment: 'dumbbell',
+    mechanics: 'isolation',
+    description: 'Classic standing dumbbell curl with active supination at the top, delivering peak bicep contraction, rotational forearm stability, and balanced arm development.',
+    muscles: [
+      { muscleId: 'biceps', role: 'PRIMARY', contributionFactor: 1.0 },
+      { muscleId: 'forearms', role: 'SECONDARY', contributionFactor: 0.4 }
+    ],
+    tips: [
+      'Stand upright with feet hip-width apart and dumbbells hanging at sides with neutral palms.',
+      'Curl the weights upward while supinating your palms outward towards the ceiling at the apex.',
+      'Squeeze the biceps at peak contraction without swaying your hips or shoulders.',
+      'Lower under strict control with a smooth 2-3 second eccentric cadence.'
+    ]
+  },
+  {
+    id: 'cable_bicep_curl',
+    name: 'Cable Bicep Curl (Standing)',
+    category: 'arms',
+    movementPattern: 'isolation',
+    equipment: 'cable',
+    mechanics: 'isolation',
+    description: 'Standing cable curl executed from a low pulley with straight bar or EZ-attachment, providing smooth, uninterrupted muscular tension from full stretch to peak contraction.',
+    muscles: [
+      { muscleId: 'biceps', role: 'PRIMARY', contributionFactor: 1.0 },
+      { muscleId: 'forearms', role: 'SECONDARY', contributionFactor: 0.35 }
+    ],
+    tips: [
+      'Position low cable attachment with a straight bar or EZ-curl bar.',
+      'Pin your upper arms firmly to your sides throughout the entire range of motion.',
+      'Curl the handle upwards towards your upper chest and hold the peak contraction for 1 second.'
+    ]
   },
   {
     id: 'incline_dumbbell_curl',
@@ -1353,24 +1437,85 @@ export const EXERCISE_DATABASE: Exercise[] = [
     ]
   },
   {
-    id: 'chest_supported_seated_back_row',
-    name: 'Chest-Supported Seated Back Row',
+    id: 'chest_supported_seated_back_row_narrow',
+    name: 'Chest-Supported Seated Back Row (Narrow Grip)',
     category: 'back',
     movementPattern: 'pull_horizontal',
     equipment: 'machine',
     mechanics: 'compound',
-    description: 'Horizontal seated back row with chest pinned firmly against an angled support pad, eliminating spinal loading and lower back fatigue for pure lat, rhomboid, rear delt, and mid-trap hypertrophy.',
+    description: 'Horizontal seated back row with chest pinned against support pad using narrow neutral handles, driving elbows close to the ribs to maximally overload the latissimus dorsi and mid-back without spinal strain.',
     muscles: [
-      { muscleId: 'rhomboids', role: 'PRIMARY', contributionFactor: 1.0 },
-      { muscleId: 'latissimus_dorsi', role: 'PRIMARY', contributionFactor: 0.95 },
-      { muscleId: 'posterior_deltoid', role: 'SECONDARY', contributionFactor: 0.7 },
+      { muscleId: 'latissimus_dorsi', role: 'PRIMARY', contributionFactor: 1.0 },
+      { muscleId: 'rhomboids', role: 'PRIMARY', contributionFactor: 0.9 },
+      { muscleId: 'posterior_deltoid', role: 'SECONDARY', contributionFactor: 0.5 },
       { muscleId: 'biceps', role: 'SECONDARY', contributionFactor: 0.5 },
       { muscleId: 'forearms', role: 'SECONDARY', contributionFactor: 0.3 }
     ],
     tips: [
-      'Adjust seat and chest pad height so the handles align directly with your mid-torso.',
-      'Pull through your elbows rather than wrists, feeling the full contraction across your lats and mid-back.',
-      'Keep chest glued against the pad throughout the negative stretch without arching away.'
+      'Use the vertical or close neutral grip handles on the machine.',
+      'Pull elbows straight back alongside your ribs, focusing on lower and mid-lat contraction.',
+      'Keep your chest firmly pressed to the pad without hyperextending your spine.'
+    ]
+  },
+  {
+    id: 'chest_supported_seated_back_row_wide',
+    name: 'Chest-Supported Seated Back Row (Wide Grip)',
+    category: 'back',
+    movementPattern: 'pull_horizontal',
+    equipment: 'machine',
+    mechanics: 'compound',
+    description: 'Horizontal seated back row with chest pinned against support pad using wide pronated handles, flaring elbows out to target the upper back, rhomboids, rear deltoids, and middle trapezius.',
+    muscles: [
+      { muscleId: 'rhomboids', role: 'PRIMARY', contributionFactor: 1.0 },
+      { muscleId: 'posterior_deltoid', role: 'PRIMARY', contributionFactor: 0.85 },
+      { muscleId: 'latissimus_dorsi', role: 'PRIMARY', contributionFactor: 0.8 },
+      { muscleId: 'biceps', role: 'SECONDARY', contributionFactor: 0.5 },
+      { muscleId: 'forearms', role: 'SECONDARY', contributionFactor: 0.3 }
+    ],
+    tips: [
+      'Grip the outer horizontal handles with an overhand (pronated) grip.',
+      'Pull your elbows wide at roughly 45 to 60 degrees from your torso.',
+      'Squeeze your shoulder blades forcefully together at full contraction.'
+    ]
+  },
+  {
+    id: 'single_arm_seated_back_row',
+    name: 'Single-Arm Seated Back Row',
+    category: 'back',
+    movementPattern: 'pull_horizontal',
+    equipment: 'cable',
+    mechanics: 'compound',
+    description: 'Unilateral horizontal seated row using a single cable D-handle or machine lever, allowing deeper rotational stretch and peak lat contraction while fixing bilateral muscular imbalances.',
+    muscles: [
+      { muscleId: 'latissimus_dorsi', role: 'PRIMARY', contributionFactor: 1.0 },
+      { muscleId: 'rhomboids', role: 'PRIMARY', contributionFactor: 0.9 },
+      { muscleId: 'posterior_deltoid', role: 'SECONDARY', contributionFactor: 0.6 },
+      { muscleId: 'biceps', role: 'SECONDARY', contributionFactor: 0.5 },
+      { muscleId: 'obliques', role: 'STABILIZER', contributionFactor: 0.35 }
+    ],
+    tips: [
+      'Grip a single D-handle attached to the cable pulley or machine arm with a neutral grip.',
+      'Allow the shoulder to gently protract forward at full extension for a deep lat stretch.',
+      'Drive your elbow back tight against your hip pocket while keeping your torso upright and braced.'
+    ]
+  },
+  {
+    id: 'lower_back_extensions',
+    name: 'Lower Back Extensions',
+    category: 'back',
+    movementPattern: 'hinge',
+    equipment: 'machine',
+    mechanics: 'compound',
+    description: 'Trunk hyperextensions performed on a 45-degree roman chair bench or specialized lower back extension machine, directly strengthening the erector spinae, lumbar stabilizers, glutes, and hamstrings.',
+    muscles: [
+      { muscleId: 'spinal_erectors', role: 'PRIMARY', contributionFactor: 1.0 },
+      { muscleId: 'gluteus', role: 'PRIMARY', contributionFactor: 0.8 },
+      { muscleId: 'hamstrings', role: 'SECONDARY', contributionFactor: 0.7 }
+    ],
+    tips: [
+      'Position the thigh pad just below your hip crease so your hips can hinge freely without rounding.',
+      'Cross arms over your chest or hold a weight plate close to your torso.',
+      'Hinge forward from the hips with a neutral spine, then extend upward until your body forms a straight line without hyperextending.'
     ]
   },
   {
@@ -1389,6 +1534,25 @@ export const EXERCISE_DATABASE: Exercise[] = [
       'Set an incline bench or vertical pad directly behind you to brace your spine and hips rigidly.',
       'Pin upper arms tight to your ribs and extend elbows fully to contract all three triceps heads.',
       'Hold the bottom squeeze for a full second before controlling the negative back to 90 degrees.'
+    ]
+  },
+  {
+    id: 'single_arm_cable_tricep_pushdown',
+    name: 'Single-Arm Cable Tricep Pushdown',
+    category: 'arms',
+    movementPattern: 'isolation',
+    equipment: 'cable',
+    mechanics: 'isolation',
+    description: 'Unilateral cable triceps pushdown allowing each arm to move freely along its natural elbow alignment, eliminating left-to-right strength imbalances and maximizing peak lateral and medial triceps head contraction.',
+    muscles: [
+      { muscleId: 'triceps', role: 'PRIMARY', contributionFactor: 1.0 },
+      { muscleId: 'forearms', role: 'SECONDARY', contributionFactor: 0.2 }
+    ],
+    tips: [
+      'Stand with a slight forward lean and pin your working upper arm securely against your ribcage.',
+      'Use a single D-handle, cuff attachment, or bare cable ball for ergonomic wrist mobility.',
+      'Extend the elbow down and slightly outward into full extension, holding the peak tricep contraction for 1 second.',
+      'Control the negative with a 2-second eccentric phase back to 90 degrees without letting the shoulder drift forward.'
     ]
   },
   {
@@ -1505,6 +1669,75 @@ if (EXERCISES_MAP['ez_bar_reverse_curl']) {
   EXERCISES_MAP['reverse_curls'] = EXERCISES_MAP['ez_bar_reverse_curl'];
   EXERCISES_MAP['reverse_barbell_curl'] = EXERCISES_MAP['ez_bar_reverse_curl'];
   EXERCISES_MAP['reverse_ez_bar_curl'] = EXERCISES_MAP['ez_bar_reverse_curl'];
+}
+if (EXERCISES_MAP['standing_dumbbell_bicep_curl']) {
+  EXERCISES_MAP['standing_dumbbell_curl'] = EXERCISES_MAP['standing_dumbbell_bicep_curl'];
+  EXERCISES_MAP['dumbbell_bicep_curl'] = EXERCISES_MAP['standing_dumbbell_bicep_curl'];
+  EXERCISES_MAP['dumbbell_biceps_curl'] = EXERCISES_MAP['standing_dumbbell_bicep_curl'];
+  EXERCISES_MAP['standing_bicep_curl'] = EXERCISES_MAP['standing_dumbbell_bicep_curl'];
+  EXERCISES_MAP['dumbbell_curl'] = EXERCISES_MAP['standing_dumbbell_bicep_curl'];
+}
+if (EXERCISES_MAP['cable_bicep_curl']) {
+  EXERCISES_MAP['cable_bicep_curls'] = EXERCISES_MAP['cable_bicep_curl'];
+  EXERCISES_MAP['cable_curl'] = EXERCISES_MAP['cable_bicep_curl'];
+  EXERCISES_MAP['standing_cable_bicep_curl'] = EXERCISES_MAP['cable_bicep_curl'];
+  EXERCISES_MAP['standing_cable_curl'] = EXERCISES_MAP['cable_bicep_curl'];
+}
+if (EXERCISES_MAP['seated_cable_row_narrow']) {
+  EXERCISES_MAP['seated_row_narrow'] = EXERCISES_MAP['seated_cable_row_narrow'];
+  EXERCISES_MAP['close_grip_seated_cable_row'] = EXERCISES_MAP['seated_cable_row_narrow'];
+  EXERCISES_MAP['seated_cable_row_close'] = EXERCISES_MAP['seated_cable_row_narrow'];
+  EXERCISES_MAP['v_bar_seated_row'] = EXERCISES_MAP['seated_cable_row_narrow'];
+  EXERCISES_MAP['seated_back_row_narrow'] = EXERCISES_MAP['seated_cable_row_narrow'];
+}
+if (EXERCISES_MAP['seated_cable_row_wide']) {
+  EXERCISES_MAP['seated_row_wide'] = EXERCISES_MAP['seated_cable_row_wide'];
+  EXERCISES_MAP['wide_grip_seated_cable_row'] = EXERCISES_MAP['seated_cable_row_wide'];
+  EXERCISES_MAP['wide_seated_cable_row'] = EXERCISES_MAP['seated_cable_row_wide'];
+  EXERCISES_MAP['seated_back_row_wide'] = EXERCISES_MAP['seated_cable_row_wide'];
+}
+if (EXERCISES_MAP['chest_supported_seated_back_row_narrow']) {
+  EXERCISES_MAP['seated_machine_back_row_narrow'] = EXERCISES_MAP['chest_supported_seated_back_row_narrow'];
+  EXERCISES_MAP['chest_supported_row_narrow'] = EXERCISES_MAP['chest_supported_seated_back_row_narrow'];
+}
+if (EXERCISES_MAP['chest_supported_seated_back_row_wide']) {
+  EXERCISES_MAP['seated_machine_back_row_wide'] = EXERCISES_MAP['chest_supported_seated_back_row_wide'];
+  EXERCISES_MAP['chest_supported_row_wide'] = EXERCISES_MAP['chest_supported_seated_back_row_wide'];
+}
+if (EXERCISES_MAP['seated_cable_row_narrow']) {
+  EXERCISES_MAP['seated_cable_row'] = EXERCISES_MAP['seated_cable_row_narrow'];
+  EXERCISES_MAP['seated_row'] = EXERCISES_MAP['seated_cable_row_narrow'];
+  EXERCISES_MAP['seated_back_row'] = EXERCISES_MAP['seated_cable_row_narrow'];
+}
+if (EXERCISES_MAP['chest_supported_seated_back_row_narrow']) {
+  EXERCISES_MAP['chest_supported_seated_back_row'] = EXERCISES_MAP['chest_supported_seated_back_row_narrow'];
+  EXERCISES_MAP['chest_supported_row'] = EXERCISES_MAP['chest_supported_seated_back_row_narrow'];
+}
+if (EXERCISES_MAP['single_arm_seated_back_row']) {
+  EXERCISES_MAP['single_arm_seated_row'] = EXERCISES_MAP['single_arm_seated_back_row'];
+  EXERCISES_MAP['single_arm_cable_row'] = EXERCISES_MAP['single_arm_seated_back_row'];
+  EXERCISES_MAP['one_arm_seated_row'] = EXERCISES_MAP['single_arm_seated_back_row'];
+  EXERCISES_MAP['single_arm_seated_cable_row'] = EXERCISES_MAP['single_arm_seated_back_row'];
+}
+if (EXERCISES_MAP['lower_back_extensions']) {
+  EXERCISES_MAP['back_extensions'] = EXERCISES_MAP['lower_back_extensions'];
+  EXERCISES_MAP['hyperextensions'] = EXERCISES_MAP['lower_back_extensions'];
+  EXERCISES_MAP['lower_back_extension'] = EXERCISES_MAP['lower_back_extensions'];
+  EXERCISES_MAP['back_extension'] = EXERCISES_MAP['lower_back_extensions'];
+  EXERCISES_MAP['hyperextension'] = EXERCISES_MAP['lower_back_extensions'];
+}
+if (EXERCISES_MAP['single_arm_cable_tricep_pushdown']) {
+  EXERCISES_MAP['single_arm_tricep_pushdown'] = EXERCISES_MAP['single_arm_cable_tricep_pushdown'];
+  EXERCISES_MAP['single_arm_pushdown'] = EXERCISES_MAP['single_arm_cable_tricep_pushdown'];
+  EXERCISES_MAP['one_arm_tricep_pushdown'] = EXERCISES_MAP['single_arm_cable_tricep_pushdown'];
+  EXERCISES_MAP['single_arm_cable_pushdown'] = EXERCISES_MAP['single_arm_cable_tricep_pushdown'];
+  EXERCISES_MAP['unilateral_tricep_pushdown'] = EXERCISES_MAP['single_arm_cable_tricep_pushdown'];
+  EXERCISES_MAP['one_arm_cable_pushdown'] = EXERCISES_MAP['single_arm_cable_tricep_pushdown'];
+}
+if (EXERCISES_MAP['lat_pulldown_machine']) {
+  EXERCISES_MAP['machine_lat_pulldown'] = EXERCISES_MAP['lat_pulldown_machine'];
+  EXERCISES_MAP['lat_pull_down_machine'] = EXERCISES_MAP['lat_pulldown_machine'];
+  EXERCISES_MAP['iso_lat_pulldown_machine'] = EXERCISES_MAP['lat_pulldown_machine'];
 }
 
 /**

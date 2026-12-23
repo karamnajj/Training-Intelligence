@@ -22,8 +22,49 @@ const LS_KEYS = {
   USER: 'training_intel_user_cache',
   LAST_SYNC: 'training_intel_last_sync_timestamp',
   DELETED_WORKOUTS: 'training_intel_deleted_workout_ids',
+  DELETED_REAL_WORKOUTS: 'training_intel_deleted_real_workouts',
   CHAT_HISTORY: 'training_intel_chat_history_cache'
 };
+
+export const GUEST_SHOWCASE_WORKOUT_IDS = new Set([
+  'alex_showcase_push_yesterday',
+  'alex_showcase_pull_2d',
+  'alex_showcase_legs_4d',
+  'alex_showcase_core_arms_6d',
+  'workout_seed_1',
+  'workout_seed_2',
+  'workout_seed_3',
+  'workout_seed_4',
+  'workout_seed_5',
+  'workout_seed_6',
+  'workout_seed_7'
+]);
+
+export const GUEST_SHOWCASE_WORKOUT_NAMES = new Set([
+  'Heavy Upper Chest & Deltoid Power',
+  'Lat Hypertrophy & Posterior Chain',
+  'Lower Body Compound Loading',
+  'Arms, Calves & Core Priming'
+]);
+
+export function isShowcaseOrSeedWorkout(w: any): boolean {
+  if (!w || typeof w !== 'object') return false;
+  const id = typeof w.id === 'string' ? w.id.trim() : '';
+  const name = typeof w.name === 'string' ? w.name.trim() : '';
+  if (GUEST_SHOWCASE_WORKOUT_IDS.has(id)) return true;
+  if (id.startsWith('alex_showcase_') || id.startsWith('workout_seed_') || id.startsWith('wkt_seed_')) return true;
+  if (w.userId === 'usr_guest_demo') return true;
+  if (GUEST_SHOWCASE_WORKOUT_NAMES.has(name)) return true;
+  return false;
+}
+
+function isCurrentUserGuest(): boolean {
+  try {
+    return localStorage.getItem('training_intel_user_id') === 'usr_guest_demo';
+  } catch {
+    return false;
+  }
+}
 
 // Strict validation to prevent templates, exercises, or corrupted items from polluting workout history
 export function isGenuineWorkout(w: any): boolean {
@@ -88,31 +129,37 @@ function getDeletedWorkoutStorageKey(): string {
 
 export function getDeletedWorkoutIds(): Set<string> {
   const set = new Set<string>();
-  const storageKey = getDeletedWorkoutStorageKey();
-  try {
-    const raw = localStorage.getItem(storageKey);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        for (const id of parsed) {
-          if (typeof id === 'string' && id) set.add(id);
+  const isGuest = isCurrentUserGuest();
+  const keys = isGuest
+    ? [getDeletedWorkoutStorageKey()]
+    : [getDeletedWorkoutStorageKey(), LS_KEYS.DELETED_REAL_WORKOUTS, LS_KEYS.DELETED_WORKOUTS];
+
+  for (const storageKey of keys) {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          for (const id of parsed) {
+            if (typeof id === 'string' && id) set.add(id);
+          }
         }
       }
+    } catch {}
+  }
+
+  if (!isGuest) {
+    for (const bid of GUEST_SHOWCASE_WORKOUT_IDS) {
+      set.add(bid);
     }
-  } catch {}
+  }
+
   return set;
 }
 
 export function addDeletedWorkoutId(id: string): void {
   if (!id) return;
-  const set = getDeletedWorkoutIds();
-  set.add(id);
-  const arr = Array.from(set);
-  const storageKey = getDeletedWorkoutStorageKey();
-  try {
-    localStorage.setItem(storageKey, JSON.stringify(arr));
-  } catch {}
-  idbSet(storageKey, arr).catch(() => {});
+  addDeletedWorkoutIds([id]);
 }
 
 export function addDeletedWorkoutIds(ids: string[]): void {
@@ -123,23 +170,37 @@ export function addDeletedWorkoutIds(ids: string[]): void {
   }
   const arr = Array.from(set);
   const storageKey = getDeletedWorkoutStorageKey();
-  try {
-    localStorage.setItem(storageKey, JSON.stringify(arr));
-  } catch {}
-  idbSet(storageKey, arr).catch(() => {});
+  const keysToUpdate = isCurrentUserGuest()
+    ? [storageKey]
+    : Array.from(new Set([storageKey, LS_KEYS.DELETED_REAL_WORKOUTS, LS_KEYS.DELETED_WORKOUTS]));
+
+  for (const key of keysToUpdate) {
+    try {
+      localStorage.setItem(key, JSON.stringify(arr));
+    } catch {}
+    idbSet(key, arr).catch(() => {});
+  }
 }
 
 export function removeDeletedWorkoutId(id: string): void {
   if (!id) return;
-  const set = getDeletedWorkoutIds();
-  if (set.has(id)) {
-    set.delete(id);
-    const arr = Array.from(set);
-    const storageKey = getDeletedWorkoutStorageKey();
+  const storageKey = getDeletedWorkoutStorageKey();
+  const keysToUpdate = isCurrentUserGuest()
+    ? [storageKey]
+    : Array.from(new Set([storageKey, LS_KEYS.DELETED_REAL_WORKOUTS, LS_KEYS.DELETED_WORKOUTS]));
+
+  for (const key of keysToUpdate) {
     try {
-      localStorage.setItem(storageKey, JSON.stringify(arr));
+      const raw = localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.includes(id)) {
+          const filtered = parsed.filter((x: string) => x !== id);
+          localStorage.setItem(key, JSON.stringify(filtered));
+          idbSet(key, filtered).catch(() => {});
+        }
+      }
     } catch {}
-    idbSet(storageKey, arr).catch(() => {});
   }
 }
 
@@ -149,6 +210,19 @@ function openIndexedDB(): Promise<IDBDatabase | null> {
       resolve(null);
       return;
     }
+
+    let settled = false;
+    const finish = (db: IDBDatabase | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(db);
+    };
+
+    const timer = setTimeout(() => {
+      console.warn('[StorageVault] IndexedDB open timed out, falling back to LocalStorage');
+      finish(null);
+    }, 1200);
 
     try {
       const req = window.indexedDB.open(DB_NAME, DB_VERSION);
@@ -161,15 +235,20 @@ function openIndexedDB(): Promise<IDBDatabase | null> {
       };
 
       req.onsuccess = () => {
-        resolve(req.result);
+        finish(req.result);
       };
 
       req.onerror = () => {
         console.warn('[StorageVault] IndexedDB open error, falling back to LocalStorage');
-        resolve(null);
+        finish(null);
+      };
+
+      req.onblocked = () => {
+        console.warn('[StorageVault] IndexedDB open blocked by another tab, falling back to LocalStorage');
+        finish(null);
       };
     } catch {
-      resolve(null);
+      finish(null);
     }
   });
 }
@@ -179,15 +258,24 @@ async function idbGet<T>(key: string): Promise<T | null> {
   if (!db) return null;
 
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val: T | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(val);
+    };
+    const timer = setTimeout(() => finish(null), 1200);
+
     try {
       const tx = db.transaction(STORE_NAME, 'readonly');
       const store = tx.objectStore(STORE_NAME);
       const req = store.get(key);
 
-      req.onsuccess = () => resolve(req.result ?? null);
-      req.onerror = () => resolve(null);
+      req.onsuccess = () => finish(req.result ?? null);
+      req.onerror = () => finish(null);
     } catch {
-      resolve(null);
+      finish(null);
     }
   });
 }
@@ -197,15 +285,24 @@ async function idbSet(key: string, val: any): Promise<boolean> {
   if (!db) return false;
 
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(false), 1200);
+
     try {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
       const req = store.put(val, key);
 
-      req.onsuccess = () => resolve(true);
-      req.onerror = () => resolve(false);
+      req.onsuccess = () => finish(true);
+      req.onerror = () => finish(false);
     } catch {
-      resolve(false);
+      finish(false);
     }
   });
 }
@@ -231,8 +328,11 @@ export const storageVault = {
   async persistDirectWorkouts(workouts: Workout[]): Promise<void> {
     const k = getActiveUserStorageKey('workouts');
     const delSet = getDeletedWorkoutIds();
-    // Guarantee no non-genuine or deleted workouts enter the vault
-    const cleanList = (workouts || []).filter(w => isGenuineWorkout(w) && !delSet.has(w.id));
+    const isGuest = isCurrentUserGuest();
+    // Guarantee no non-genuine, deleted, or leaked guest showcase workouts enter the vault
+    const cleanList = (workouts || []).filter(
+      w => isGenuineWorkout(w) && !delSet.has(w.id) && (isGuest || !isShowcaseOrSeedWorkout(w))
+    );
 
     cleanList.sort((a, b) => {
       const tA = a.completedAt ? new Date(a.completedAt).getTime() : (a.startedAt ? new Date(a.startedAt).getTime() : 0);
@@ -249,19 +349,20 @@ export const storageVault = {
     this.markSyncTimestamp();
   },
 
-  async saveWorkouts(incomingWorkouts: Workout[], replace = false): Promise<void> {
+  async saveWorkouts(incomingWorkouts: Workout[], _replace = false): Promise<void> {
     const delSet = getDeletedWorkoutIds();
+    const isGuest = isCurrentUserGuest();
 
-    const validIncoming = (incomingWorkouts || []).filter(w => isGenuineWorkout(w) && !delSet.has(w.id));
+    const validIncoming = (incomingWorkouts || []).filter(
+      w => isGenuineWorkout(w) && !delSet.has(w.id) && (isGuest || !isShowcaseOrSeedWorkout(w))
+    );
     const map = new Map<string, Workout>();
 
-    // If not full replacement, preserve existing genuine non-deleted workouts
-    if (!replace) {
-      const existing = await this.getWorkouts();
-      for (const w of existing) {
-        if (w && w.id && isGenuineWorkout(w) && !delSet.has(w.id)) {
-          map.set(w.id, w);
-        }
+    // ZERO DATA LOSS GUARANTEE: Always preserve existing genuine non-deleted workouts
+    const existing = await this.getWorkouts();
+    for (const w of existing) {
+      if (w && w.id && isGenuineWorkout(w) && !delSet.has(w.id) && (isGuest || !isShowcaseOrSeedWorkout(w))) {
+        map.set(w.id, w);
       }
     }
 
@@ -291,6 +392,7 @@ export const storageVault = {
 
   async getWorkouts(): Promise<Workout[]> {
     const delSet = getDeletedWorkoutIds();
+    const isGuest = isCurrentUserGuest();
 
     const map = new Map<string, Workout>();
     const k = getActiveUserStorageKey('workouts');
@@ -307,48 +409,97 @@ export const storageVault = {
         })();
 
         for (const w of list) {
-          if (w && w.id && isGenuineWorkout(w) && !delSet.has(w.id)) {
-            // Adopt local, cross-device, or alias workouts into current active user account
-            if (w.userId && currentUid && w.userId !== currentUid) {
-              const isCrossDeviceCompatible =
-                w.userId === 'usr_athlete_local' ||
-                w.userId === 'usr_default' ||
-                w.userId === 'usr_guest_demo' ||
-                w.userId === 'usr_karam_owner' ||
-                w.userId.startsWith('fb_') ||
-                !w.userId.startsWith('usr_') ||
-                currentUid === 'usr_karam_owner' ||
-                (currentUid !== 'usr_guest_demo' && w.userId !== 'usr_guest_demo');
+          if (!w || !w.id || !isGenuineWorkout(w) || delSet.has(w.id)) continue;
+          // Strictly block guest demo / seed showcase workouts from entering real athlete accounts
+          if (!isGuest && isShowcaseOrSeedWorkout(w)) continue;
 
-              if (isCrossDeviceCompatible) {
-                w.userId = currentUid;
-              } else {
-                continue;
-              }
-            } else if (!w.userId && currentUid) {
-              w.userId = currentUid;
+          // Adopt local, cross-device, or alias workouts into current active user account (never adopt usr_guest_demo)
+          if (w.userId && currentUid && w.userId !== currentUid) {
+            if (w.userId === 'usr_guest_demo' || currentUid === 'usr_guest_demo') {
+              continue;
             }
-            const curr = map.get(w.id);
-            if (!curr) {
-              map.set(w.id, w);
+            const isCrossDeviceCompatible =
+              w.userId === 'usr_athlete_local' ||
+              w.userId === 'usr_default' ||
+              w.userId === 'usr_karam_owner' ||
+              w.userId.startsWith('fb_') ||
+              !w.userId.startsWith('usr_') ||
+              currentUid === 'usr_karam_owner' ||
+              (currentUid !== 'usr_guest_demo' && w.userId !== 'usr_guest_demo');
+
+            if (isCrossDeviceCompatible) {
+              w.userId = currentUid;
             } else {
-              const currSets = curr.totalSets || (curr.exercises ? curr.exercises.reduce((acc, e) => acc + (Array.isArray(e.sets) ? e.sets.length : (typeof e.sets === 'number' ? e.sets : 0)), 0) : 0);
-              const wSets = w.totalSets || (w.exercises ? w.exercises.reduce((acc, e) => acc + (Array.isArray(e.sets) ? e.sets.length : (typeof e.sets === 'number' ? e.sets : 0)), 0) : 0);
-              if (wSets >= currSets || w.completedAt) {
-                map.set(w.id, { ...curr, ...w });
-              }
+              continue;
+            }
+          } else if (!w.userId && currentUid) {
+            w.userId = currentUid;
+          }
+
+          const curr = map.get(w.id);
+          if (!curr) {
+            map.set(w.id, w);
+          } else {
+            const currSets = curr.totalSets || (curr.exercises ? curr.exercises.reduce((acc, e) => acc + (Array.isArray(e.sets) ? e.sets.length : (typeof e.sets === 'number' ? e.sets : 0)), 0) : 0);
+            const wSets = w.totalSets || (w.exercises ? w.exercises.reduce((acc, e) => acc + (Array.isArray(e.sets) ? e.sets.length : (typeof e.sets === 'number' ? e.sets : 0)), 0) : 0);
+            if (wSets >= currSets || w.completedAt) {
+              map.set(w.id, { ...curr, ...w });
             }
           }
         }
       }
     };
 
-    // Load exclusively from current active user vault in IndexedDB and localStorage
+    // 1. Load from current active user vault in IndexedDB and localStorage
     ingest(await idbGet<Workout[]>(k));
     try {
       const raw = localStorage.getItem(k);
       if (raw) ingest(JSON.parse(raw));
     } catch {}
+
+    // 2. For real accounts only, recover local workouts across non-guest keys
+    if (!isGuest) {
+      const candidateKeys = [
+        'workouts_usr_karam_owner',
+        'workouts_usr_athlete_local',
+        'workouts_anon_session',
+        'training_intel_workouts_cache',
+        'training_intel_master_workouts'
+      ];
+
+      for (const ck of candidateKeys) {
+        if (ck !== k) {
+          ingest(await idbGet<Workout[]>(ck));
+          try {
+            const raw = localStorage.getItem(ck);
+            if (raw) ingest(JSON.parse(raw));
+          } catch {}
+        }
+      }
+
+      // 3. Scan non-guest localStorage workout keys
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          for (let i = 0; i < localStorage.length; i++) {
+            const key = localStorage.key(i);
+            if (
+              key &&
+              (key.startsWith('workouts_') || key.includes('workouts')) &&
+              !key.includes('guest_demo') &&
+              !key.startsWith('deleted_') &&
+              key !== k
+            ) {
+              try {
+                const raw = localStorage.getItem(key);
+                if (raw && (raw.startsWith('[') || raw.startsWith('{'))) {
+                  ingest(JSON.parse(raw));
+                }
+              } catch {}
+            }
+          }
+        }
+      } catch {}
+    }
 
     const results = Array.from(map.values());
     results.sort((a, b) => {
@@ -402,10 +553,12 @@ export const storageVault = {
   async deleteWorkout(id: string): Promise<Workout[]> {
     if (!id) return await this.getWorkouts();
 
-    // 1. Record persistent tombstone for this user so it can never be resurrected
+    const isGuest = isCurrentUserGuest();
+
+    // 1. Record persistent tombstone across user and shared real-user keys so it can never be resurrected
     addDeletedWorkoutId(id);
 
-    // 2. Eradicate from active user's storage key
+    // 2. Eradicate from active user's storage key AND all non-guest cache keys so candidate recovery cannot resurrect it
     const k = getActiveUserStorageKey('workouts');
     const existing = await this.getWorkouts();
     const remaining = existing.filter(w => w.id !== id);
@@ -413,42 +566,146 @@ export const storageVault = {
     try {
       localStorage.setItem(k, JSON.stringify(remaining));
     } catch {}
-
-    // 3. Update IndexedDB store for active user
     await idbSet(k, remaining);
+
+    if (!isGuest) {
+      const keysToScrub = new Set<string>([
+        'workouts_usr_karam_owner',
+        'workouts_usr_athlete_local',
+        'workouts_anon_session',
+        'training_intel_workouts_cache',
+        'training_intel_master_workouts'
+      ]);
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          for (let i = 0; i < localStorage.length; i++) {
+            const key = localStorage.key(i);
+            if (key && (key.startsWith('workouts_') || key.includes('workouts')) && !key.includes('guest_demo') && !key.startsWith('deleted_')) {
+              keysToScrub.add(key);
+            }
+          }
+        }
+      } catch {}
+
+      for (const sk of keysToScrub) {
+        if (sk === k) continue;
+        try {
+          const raw = localStorage.getItem(sk);
+          if (raw && raw.startsWith('[')) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) {
+              const filtered = parsed.filter((w: any) => w && w.id !== id && !isShowcaseOrSeedWorkout(w));
+              if (filtered.length !== parsed.length) {
+                localStorage.setItem(sk, JSON.stringify(filtered));
+              }
+            }
+          }
+        } catch {}
+        try {
+          const idbArr = await idbGet<Workout[]>(sk);
+          if (Array.isArray(idbArr)) {
+            const filteredIdb = idbArr.filter((w: any) => w && w.id !== id && !isShowcaseOrSeedWorkout(w));
+            if (filteredIdb.length !== idbArr.length) {
+              await idbSet(sk, filteredIdb);
+            }
+          }
+        } catch {}
+      }
+    }
 
     return remaining;
   },
 
-  // 1b. Deep Sanitation Utility: clears out any fake template entries or orphaned records
+  // 1b. Deep Sanitation Utility: clears out any fake template entries, deleted items, or leaked guest showcase workouts
   async purgeInvalidWorkouts(): Promise<number> {
-    const delSet = getDeletedWorkoutIds();
+    const isGuest = isCurrentUserGuest();
     const purgedIds: string[] = [];
-    const k = getActiveUserStorageKey('workouts');
 
-    try {
-      const raw = localStorage.getItem(k);
-      if (raw && raw.startsWith('[')) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          let dirty = false;
-          const cleaned = parsed.filter((item: any) => {
+    // Hydrate any tombstones preserved in IndexedDB into localStorage
+    const tombstoneKeys = isGuest
+      ? [getDeletedWorkoutStorageKey()]
+      : Array.from(new Set([getDeletedWorkoutStorageKey(), LS_KEYS.DELETED_REAL_WORKOUTS, LS_KEYS.DELETED_WORKOUTS]));
+    for (const tk of tombstoneKeys) {
+      try {
+        const idbDel = await idbGet<string[]>(tk);
+        if (Array.isArray(idbDel) && idbDel.length > 0) {
+          addDeletedWorkoutIds(idbDel);
+        }
+      } catch {}
+    }
+
+    const keysToCheck = new Set<string>([getActiveUserStorageKey('workouts')]);
+    if (!isGuest) {
+      [
+        'workouts_usr_karam_owner',
+        'workouts_usr_athlete_local',
+        'workouts_anon_session',
+        'training_intel_workouts_cache',
+        'training_intel_master_workouts'
+      ].forEach(ck => keysToCheck.add(ck));
+
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          for (let i = 0; i < localStorage.length; i++) {
+            const key = localStorage.key(i);
+            if (key && (key.startsWith('workouts_') || key.includes('workouts')) && !key.includes('guest_demo') && !key.startsWith('deleted_')) {
+              keysToCheck.add(key);
+            }
+          }
+        }
+      } catch {}
+    }
+
+    const delSet = getDeletedWorkoutIds();
+
+    for (const sk of keysToCheck) {
+      try {
+        const raw = localStorage.getItem(sk);
+        if (raw && raw.startsWith('[')) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            let dirty = false;
+            const cleaned = parsed.filter((item: any) => {
+              if (!item || !item.id) return false;
+              const isSeedOrShowcase = !isGuest && isShowcaseOrSeedWorkout(item);
+              if (!isGenuineWorkout(item) || delSet.has(item.id) || isSeedOrShowcase || item.id.startsWith('template_') || item.id.startsWith('tpl_')) {
+                dirty = true;
+                if (typeof item.id === 'string' && (isSeedOrShowcase || item.id.startsWith('template_') || item.id.startsWith('tpl_'))) {
+                  purgedIds.push(item.id);
+                }
+                return false;
+              }
+              return true;
+            });
+            if (dirty) {
+              localStorage.setItem(sk, JSON.stringify(cleaned));
+            }
+          }
+        }
+      } catch {}
+
+      try {
+        const idbArr = await idbGet<Workout[]>(sk);
+        if (Array.isArray(idbArr)) {
+          let dirtyIdb = false;
+          const cleanedIdb = idbArr.filter((item: any) => {
             if (!item || !item.id) return false;
-            if (!isGenuineWorkout(item) || item.id.startsWith('template_') || item.id.startsWith('tpl_')) {
-              dirty = true;
-              if (typeof item.id === 'string' && (item.id.startsWith('template_') || item.id.startsWith('tpl_'))) {
+            const isSeedOrShowcase = !isGuest && isShowcaseOrSeedWorkout(item);
+            if (!isGenuineWorkout(item) || delSet.has(item.id) || isSeedOrShowcase || item.id.startsWith('template_') || item.id.startsWith('tpl_')) {
+              dirtyIdb = true;
+              if (typeof item.id === 'string' && (isSeedOrShowcase || item.id.startsWith('template_') || item.id.startsWith('tpl_'))) {
                 purgedIds.push(item.id);
               }
               return false;
             }
             return true;
           });
-          if (dirty) {
-            localStorage.setItem(k, JSON.stringify(cleaned));
+          if (dirtyIdb) {
+            await idbSet(sk, cleanedIdb);
           }
         }
-      }
-    } catch {}
+      } catch {}
+    }
 
     if (purgedIds.length > 0) {
       addDeletedWorkoutIds(purgedIds);

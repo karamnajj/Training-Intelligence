@@ -36,8 +36,13 @@ import {
   X,
   Sparkles,
   ArrowRight,
-  Cake
+  Cake,
+  LineChart as LineChartIcon,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
+import { ExerciseWeightProgressionModal } from './ExerciseWeightProgressionModal';
+import { StreakCalendarModal } from '../dashboard/StreakCalendarModal';
 
 interface AnalyticsViewProps {
   workouts: Workout[];
@@ -60,6 +65,10 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
 }) => {
   const [selectedExerciseForPR, setSelectedExerciseForPR] = useState<string>('all');
   const [prSearchQuery, setPrSearchQuery] = useState<string>('');
+  const [prSortBy, setPrSortBy] = useState<'1rm' | 'recent' | 'weight'>('1rm');
+  const [isPRTableExpanded, setIsPRTableExpanded] = useState<boolean>(false);
+  const [selectedPRForProgression, setSelectedPRForProgression] = useState<PersonalRecord | null>(null);
+  const [isStreakCalendarOpen, setIsStreakCalendarOpen] = useState<boolean>(false);
 
   const athleteAge = useMemo(
     () => calculateAthleteAge(userProfile?.birthday),
@@ -150,15 +159,34 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     { name: 'Legs Volume', value: legsVol || 1, color: '#8b5cf6' }
   ];
 
-  // Filtered PR list
-  const filteredPRs = personalRecords.filter(pr => {
-    const matchesExercise = selectedExerciseForPR === 'all' || pr.exerciseId === selectedExerciseForPR;
-    const query = prSearchQuery.trim().toLowerCase();
-    const matchesSearch = !query ||
-      (pr.exerciseName && pr.exerciseName.toLowerCase().includes(query)) ||
-      (pr.exerciseId && pr.exerciseId.toLowerCase().includes(query));
-    return matchesExercise && matchesSearch;
-  });
+  // Filtered & sorted PR list
+  const filteredPRs = useMemo(() => {
+    const matches = personalRecords.filter(pr => {
+      const matchesExercise = selectedExerciseForPR === 'all' || pr.exerciseId === selectedExerciseForPR;
+      const query = prSearchQuery.trim().toLowerCase();
+      const matchesSearch = !query ||
+        (pr.exerciseName && pr.exerciseName.toLowerCase().includes(query)) ||
+        (pr.exerciseId && pr.exerciseId.toLowerCase().includes(query));
+      return matchesExercise && matchesSearch;
+    });
+
+    return [...matches].sort((a, b) => {
+      if (prSortBy === 'recent') {
+        return new Date(b.achievedAt).getTime() - new Date(a.achievedAt).getTime();
+      }
+      if (prSortBy === 'weight') {
+        return (b.maxWeightKg || 0) - (a.maxWeightKg || 0) || (b.maxReps || 0) - (a.maxReps || 0);
+      }
+      return (b.estimated1RMKg || 0) - (a.estimated1RMKg || 0);
+    });
+  }, [personalRecords, selectedExerciseForPR, prSearchQuery, prSortBy]);
+
+  const DEFAULT_PR_VISIBLE = 5;
+  const hasActivePRFilter = prSearchQuery.trim().length > 0 || selectedExerciseForPR !== 'all';
+  const visiblePRs = useMemo(() => {
+    if (isPRTableExpanded || hasActivePRFilter) return filteredPRs;
+    return filteredPRs.slice(0, DEFAULT_PR_VISIBLE);
+  }, [filteredPRs, isPRTableExpanded, hasActivePRFilter]);
 
   // Unique exercise list for PR filtering
   const prExerciseOptions = Array.from(
@@ -209,7 +237,9 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
               </button>
             ) : null}
           </div>
-          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+            Live Telemetry
+          </span>
         </div>
 
         <div>
@@ -223,7 +253,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
 
         {/* Practical Action Item */}
         <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/60 text-xs font-medium text-slate-700 dark:text-slate-200">
-          <span className="font-bold text-blue-600 dark:text-blue-400 mr-1">⚡ Next:</span>
+          <span className="font-bold text-blue-600 dark:text-blue-400 mr-1">Next:</span>
           {coachInsight.actionItem?.replace(/\*{1,3}([^*]+?)\*{1,3}/g, '$1').replace(/\*/g, '')}
         </div>
 
@@ -232,7 +262,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
           {coachInsight.statsPills.map((pill, idx) => (
             <div key={idx} className="p-1.5 rounded-lg bg-slate-100/80 dark:bg-slate-800/40 border border-slate-200/60 dark:border-slate-700/40">
               <span className="text-[9px] font-medium text-slate-400 block uppercase tracking-wider">{pill.label}</span>
-              <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200 truncate block">{pill.value}</span>
+              <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200 truncate block tabular-nums">{pill.value}</span>
             </div>
           ))}
         </div>
@@ -251,9 +281,14 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
 
       {/* Top Key Training Vitals & Metrics Banner */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
-        {/* 1. Habit Streak */}
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between">
-          <div className="flex items-center justify-between">
+        {/* 1. Habit Streak (Interactive — opens Streak Mini Calendar) */}
+        <button
+          type="button"
+          onClick={() => setIsStreakCalendarOpen(true)}
+          title="Click to open training streak calendar"
+          className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-orange-400/60 dark:hover:border-orange-500/40 shadow-xs flex flex-col justify-between text-left transition-all cursor-pointer group active:scale-[0.99]"
+        >
+          <div className="flex items-center justify-between w-full">
             <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider flex items-center gap-1">
               <Flame className="w-3.5 h-3.5 text-orange-500 fill-orange-500" /> Streak
             </span>
@@ -263,11 +298,13 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
               </span>
             ) : radar.streakState?.isFrozen ? (
               <span className="text-[9px] font-bold text-sky-600 dark:text-sky-400 bg-sky-500/10 border border-sky-500/20 px-1.5 py-0.5 rounded flex items-center gap-0.5">
-                ❄️ Frozen (Rest)
+                ❄️ Frozen
               </span>
-            ) : null}
+            ) : (
+              <Calendar className="w-3.5 h-3.5 text-slate-400 group-hover:text-orange-500 transition-colors" />
+            )}
           </div>
-          <p className="mt-1.5 text-xl font-black text-slate-900 dark:text-white">
+          <p className="mt-1.5 text-xl font-black text-slate-900 dark:text-white tabular-nums">
             {radar.streakDays}{' '}
             <span className="text-xs font-medium text-slate-400">days</span>
           </p>
@@ -288,12 +325,10 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
               />
             ))}
           </div>
-          {radar.streakState?.streakMessage && (
-            <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
-              {radar.streakState.streakMessage}
-            </p>
-          )}
-        </div>
+          <span className="text-[10px] font-semibold text-orange-600/80 dark:text-orange-400/80 mt-2 flex items-center gap-1 group-hover:underline">
+            View calendar <ArrowRight className="w-2.5 h-2.5" />
+          </span>
+        </button>
 
         {/* 2. Frequency */}
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between">
@@ -493,87 +528,126 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
         </div>
       </div>
 
-      {/* Personal Records Table */}
-      <div className="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div>
-            <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <Award className="w-5 h-5 text-amber-500" />
-              Verified Personal Records Leaderboard
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Estimated 1-Rep Max calculations based on the Brzycki formula.
-            </p>
+      {/* Personal Records Table (Compact & Collapsible) */}
+      <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Award className="w-4 h-4 text-amber-500 shrink-0" />
+                <span>Verified Personal Records</span>
+                <span className="text-xs font-semibold text-slate-400 tabular-nums">
+                  ({filteredPRs.length})
+                </span>
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Click any lift to view its weight progression graph.
+              </p>
+            </div>
           </div>
 
-          {/* Search Box & Exercise Filter Dropdown */}
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-            {/* Search Input Box */}
-            <div className="relative flex-1 sm:w-60">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          {/* Compact Search, Filter & Sort Controls */}
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+            <div className="relative flex-1 min-w-[160px] sm:w-48">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={prSearchQuery}
                 onChange={e => setPrSearchQuery(e.target.value)}
-                placeholder="Search personal records..."
-                className="w-full pl-8 pr-7 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                placeholder="Search lifts..."
+                className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
               />
               {prSearchQuery && (
                 <button
                   type="button"
                   onClick={() => setPrSearchQuery('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5 cursor-pointer"
                   title="Clear search"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-3 h-3" />
                 </button>
               )}
             </div>
 
-            {/* Exercise Filter Dropdown */}
-            <div className="flex items-center gap-1.5 shrink-0">
-              <Filter className="w-4 h-4 text-slate-400 shrink-0" />
-              <select
-                value={selectedExerciseForPR}
-                onChange={e => setSelectedExerciseForPR(e.target.value)}
-                className="w-full sm:w-auto px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+            <select
+              value={selectedExerciseForPR}
+              onChange={e => setSelectedExerciseForPR(e.target.value)}
+              aria-label="Filter by movement"
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500 max-w-[160px]"
+            >
+              <option value="all">All ({personalRecords.length})</option>
+              {prExerciseOptions.map(opt => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.name}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={prSortBy}
+              onChange={e => setPrSortBy(e.target.value as '1rm' | 'recent' | 'weight')}
+              aria-label="Sort personal records"
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+            >
+              <option value="1rm">Top Est. 1RM</option>
+              <option value="recent">Most Recent</option>
+              <option value="weight">Heaviest Load</option>
+            </select>
+
+            {selectedExerciseForPR !== 'all' && (
+              <button
+                type="button"
+                onClick={() => {
+                  const match = personalRecords.find(p => p.exerciseId === selectedExerciseForPR);
+                  if (match) {
+                    setSelectedPRForProgression(match);
+                  } else {
+                    const opt = prExerciseOptions.find(o => o.id === selectedExerciseForPR);
+                    setSelectedPRForProgression({
+                      exerciseId: selectedExerciseForPR,
+                      exerciseName: opt?.name || selectedExerciseForPR,
+                      maxWeightKg: 0,
+                      maxReps: 0,
+                      estimated1RMKg: 0,
+                      achievedAt: new Date().toISOString(),
+                      workoutId: ''
+                    });
+                  }
+                }}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-white bg-blue-600 hover:bg-blue-500 flex items-center gap-1 shrink-0 transition-all cursor-pointer active:scale-95"
+                title="View weight progression graph for selected movement"
               >
-                <option value="all">All Movements ({personalRecords.length})</option>
-                {prExerciseOptions.map(opt => (
-                  <option key={opt.id} value={opt.id}>
-                    {opt.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+                <TrendingUp className="w-3.5 h-3.5" />
+                <span>Graph</span>
+              </button>
+            )}
           </div>
         </div>
 
-        {/* PR Records Grid/Table */}
-        <div className="overflow-x-auto">
+        {/* Compact Bounded Leaderboard Table */}
+        <div className={`overflow-x-auto rounded-xl border border-slate-100 dark:border-slate-800/80 ${isPRTableExpanded || hasActivePRFilter ? 'max-h-[300px] overflow-y-auto' : ''}`}>
           <table className="w-full text-left text-xs border-collapse">
-            <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-400 uppercase tracking-wider font-semibold">
-                <th className="py-3 px-3">Exercise</th>
-                <th className="py-3 px-3">Max Weight Lifted</th>
-                <th className="py-3 px-3">Reps Achieved</th>
-                <th className="py-3 px-3 font-bold text-blue-600 dark:text-blue-400">Estimated 1RM</th>
-                <th className="py-3 px-3">Achieved On</th>
+            <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 backdrop-blur-xs">
+              <tr className="border-b border-slate-200 dark:border-slate-700/80 text-[10px] text-slate-500 dark:text-slate-400 uppercase tracking-wider font-semibold">
+                <th className="py-2 px-3">Exercise</th>
+                <th className="py-2 px-2.5">Best Set</th>
+                <th className="py-2 px-2.5 font-bold text-blue-600 dark:text-blue-400">Est. 1RM</th>
+                <th className="py-2 px-3 text-right">Date</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {filteredPRs.length === 0 ? (
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+              {visiblePRs.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-8 text-center text-slate-400">
-                    <p className="text-xs font-medium">No personal records match your search or filter.</p>
-                    {(prSearchQuery || selectedExerciseForPR !== 'all') && (
+                  <td colSpan={4} className="py-6 text-center text-slate-400">
+                    <p className="text-xs font-medium">No personal records match your filter.</p>
+                    {hasActivePRFilter && (
                       <button
                         type="button"
                         onClick={() => {
                           setPrSearchQuery('');
                           setSelectedExerciseForPR('all');
                         }}
-                        className="mt-2 text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                        className="mt-1.5 text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
                       >
                         Reset filters
                       </button>
@@ -581,45 +655,110 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                   </td>
                 </tr>
               ) : (
-                filteredPRs.map((pr, idx) => (
-                  <tr key={idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
-                    <td className="py-3 px-3 font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                      <Award className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                      {pr.exerciseName}
-                    </td>
-                    <td className="py-3 px-3 font-semibold text-slate-800 dark:text-slate-200">
-                      {pr.maxWeightKg === 0 ? (
-                        <span className="text-emerald-600 dark:text-emerald-400 font-bold bg-emerald-500/10 dark:bg-emerald-500/20 px-2 py-0.5 rounded-md border border-emerald-500/20 text-xs">
-                          Bodyweight
+                visiblePRs.map((pr, idx) => {
+                  const unit = userProfile?.preferredUnit || 'kg';
+                  return (
+                    <tr
+                      key={`${pr.exerciseId}-${idx}`}
+                      onClick={() => setSelectedPRForProgression(pr)}
+                      className="hover:bg-blue-50/60 dark:hover:bg-blue-950/20 cursor-pointer transition-colors group select-none"
+                      title={`Click to view ${pr.exerciseName} weight progression graph`}
+                    >
+                      <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-[10px] font-bold text-slate-400 tabular-nums w-4 shrink-0">
+                            {idx + 1}.
+                          </span>
+                          <span className="truncate group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+                            {pr.exerciseName}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="py-2 px-2.5 font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap tabular-nums">
+                        {pr.maxWeightKg === 0 ? (
+                          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                            BW × {pr.maxReps}
+                          </span>
+                        ) : (
+                          `${pr.maxWeightKg} ${unit} × ${pr.maxReps}`
+                        )}
+                      </td>
+                      <td className="py-2 px-2.5 font-mono font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap tabular-nums">
+                        {pr.maxWeightKg === 0 ? (
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400 font-sans font-medium">
+                            {pr.maxReps} reps
+                          </span>
+                        ) : (
+                          `${pr.estimated1RMKg} ${unit}`
+                        )}
+                      </td>
+                      <td className="py-2 px-3 text-right text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span>
+                            {new Date(pr.achievedAt).toLocaleDateString(undefined, {
+                              month: 'short',
+                              day: 'numeric'
+                            })}
+                          </span>
+                          <TrendingUp className="w-3.5 h-3.5 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors" />
                         </span>
-                      ) : (
-                        `${pr.maxWeightKg} kg`
-                      )}
-                    </td>
-                    <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
-                      {pr.maxReps} reps
-                    </td>
-                    <td className="py-3 px-3 font-mono font-extrabold text-blue-600 dark:text-blue-400 text-sm">
-                      {pr.maxWeightKg === 0 ? (
-                        <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">BW ({pr.maxReps} reps)</span>
-                      ) : (
-                        `${pr.estimated1RMKg} kg`
-                      )}
-                    </td>
-                    <td className="py-3 px-3 text-slate-500">
-                      {new Date(pr.achievedAt).toLocaleDateString(undefined, {
-                        month: 'short',
-                        day: 'numeric',
-                        year: 'numeric'
-                      })}
-                    </td>
-                  </tr>
-                ))
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
+
+        {/* Compact Show More / Collapse Footer */}
+        {!hasActivePRFilter && filteredPRs.length > DEFAULT_PR_VISIBLE && (
+          <div className="flex items-center justify-between pt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+            <span className="tabular-nums">
+              Showing {visiblePRs.length} of {filteredPRs.length} records
+            </span>
+            <button
+              type="button"
+              onClick={() => setIsPRTableExpanded(prev => !prev)}
+              className="inline-flex items-center gap-1 font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+            >
+              {isPRTableExpanded ? (
+                <>
+                  <span>Show top {DEFAULT_PR_VISIBLE}</span>
+                  <ChevronUp className="w-3.5 h-3.5" />
+                </>
+              ) : (
+                <>
+                  <span>Show all {filteredPRs.length}</span>
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </>
+              )}
+            </button>
+          </div>
+        )}
       </div>
+
+      {/* Exercise Weight Progression Graph Modal */}
+      {selectedPRForProgression && (
+        <ExerciseWeightProgressionModal
+          exerciseId={selectedPRForProgression.exerciseId}
+          exerciseName={selectedPRForProgression.exerciseName}
+          currentPR={selectedPRForProgression}
+          workouts={workouts}
+          preferredUnit={userProfile?.preferredUnit || 'kg'}
+          onClose={() => setSelectedPRForProgression(null)}
+        />
+      )}
+
+      {/* Interactive Training Streak Mini Calendar Modal */}
+      <StreakCalendarModal
+        isOpen={isStreakCalendarOpen}
+        onClose={() => setIsStreakCalendarOpen(false)}
+        workouts={workouts}
+        streakDays={radar.streakDays}
+        streakState={radar.streakState}
+        preferredUnit={userProfile?.preferredUnit || userProfile?.weightUnit || 'kg'}
+      />
     </div>
   );
 };

@@ -712,6 +712,7 @@ export const EditWorkoutModal: React.FC<EditWorkoutModalProps> = ({
         <ExerciseSelectorModal
           onSelect={handleAddExercise}
           onClose={() => setShowExerciseSelector(false)}
+          currentWorkoutId={workout.id}
         />
       )}
     </div>

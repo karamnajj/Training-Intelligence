@@ -16,7 +16,7 @@ import {
 import { EXERCISE_DATABASE, EXERCISES_MAP } from './exerciseDatabase';
 import { DEFAULT_USER_PROFILE, WORKOUT_TEMPLATES } from './seedData';
 import { calculateMuscleExposures, buildTrainingRadar } from './muscleMath';
-import { storageVault, isGenuineWorkout, getDeletedWorkoutIds, addDeletedWorkoutIds, removeDeletedWorkoutId } from './storageVault';
+import { storageVault, isGenuineWorkout, isShowcaseOrSeedWorkout, getDeletedWorkoutIds, addDeletedWorkoutIds, removeDeletedWorkoutId } from './storageVault';
 import {
   auth,
   saveWorkoutToFirestore,
@@ -31,7 +31,8 @@ import {
   saveUserProfileToFirestore,
   getUserProfileFromFirestore,
   signOutFromFirebase,
-  waitForFirebaseAuth
+  waitForFirebaseAuth,
+  isFirestoreWriteQuotaPaused
 } from './firebase';
 
 const BASE_URL = '/api';
@@ -337,7 +338,7 @@ export const api = {
             : { ...DEFAULT_USER_PROFILE, ...(vaulted || {}), ...p };
 
           await storageVault.saveProfile(merged);
-          if (auth.currentUser) {
+          if (auth.currentUser && !isFirestoreWriteQuotaPaused()) {
             saveUserProfileToFirestore(auth.currentUser.uid, merged, auth.currentUser.email || '', merged.name).catch(() => {});
           }
           return merged;
@@ -429,7 +430,21 @@ export const api = {
   }> {
     try {
       const delSet = getDeletedWorkoutIds();
-      const cleanWorkouts = (workouts || []).filter(w => isGenuineWorkout(w) && !delSet.has(w.id));
+      const activeUserId = (() => {
+        try { return localStorage.getItem('training_intel_user_id') || ''; } catch { return ''; }
+      })() || 'usr_karam_owner';
+      const isGuest = activeUserId === 'usr_guest_demo';
+      const cleanWorkouts = (workouts || []).filter(
+        w => isGenuineWorkout(w) && !delSet.has(w.id) && (isGuest || !isShowcaseOrSeedWorkout(w))
+      );
+
+      // Push only changed/unsynced genuine workouts directly to Cloud Firestore when authenticated
+      const fbUid = auth.currentUser?.uid;
+      if (!isGuest && fbUid && cleanWorkouts.length > 0 && !isFirestoreWriteQuotaPaused()) {
+        for (const w of cleanWorkouts) {
+          saveWorkoutToFirestore(fbUid, w).catch(() => {});
+        }
+      }
 
       const res = await fetch(`${BASE_URL}/workouts/sync`, {
         method: 'POST',
@@ -445,7 +460,7 @@ export const api = {
           addDeletedWorkoutIds(data.deletedWorkoutIds);
         }
         if (data.workouts && Array.isArray(data.workouts)) {
-          await storageVault.saveWorkouts(data.workouts, true);
+          await storageVault.saveWorkouts(data.workouts, false);
         }
         return data;
       }
@@ -465,11 +480,7 @@ export const api = {
       }
     })();
     const isGuest = activeUserId === 'usr_guest_demo';
-
-    let currentFirebaseUser = isGuest ? null : auth.currentUser;
-    if (!currentFirebaseUser && !isGuest) {
-      currentFirebaseUser = await waitForFirebaseAuth(1200);
-    }
+    const fbUid = !isGuest ? (auth.currentUser?.uid || '') : '';
 
     // 0. Synchronize latest tombstones from server across all devices
     try {
@@ -500,13 +511,15 @@ export const api = {
       console.warn('[StorageVault] Local workouts retrieval notice:', lErr);
     }
 
-    // 2. Cloud Firestore: If Firebase user is authenticated (and not guest), retrieve directly from cloud and auto-purge tombstones
-    if (!isGuest && currentFirebaseUser?.uid) {
+    // 2. Cloud Firestore: Retrieve directly from cloud only when Firebase Auth user is signed in
+    const firestoreMap = new Map<string, Workout>();
+    if (fbUid) {
       try {
-        const firestoreWorkouts = await getWorkoutsFromFirestore(currentFirebaseUser.uid, delSet);
+        const firestoreWorkouts = await getWorkoutsFromFirestore(fbUid, delSet);
         if (Array.isArray(firestoreWorkouts) && firestoreWorkouts.length > 0) {
           for (const fw of firestoreWorkouts) {
             if (fw && fw.id && isGenuineWorkout(fw) && !delSet.has(fw.id)) {
+              firestoreMap.set(fw.id, fw);
               const existing = workoutMap.get(fw.id);
               if (!existing) {
                 workoutMap.set(fw.id, fw);
@@ -526,12 +539,15 @@ export const api = {
     }
 
     // 3. Query backend server and merge (Desktop/Server is source of truth)
+    const serverMap = new Map<string, Workout>();
+    let serverReachable = false;
     try {
       const res = await fetch(`${BASE_URL}/workouts?_t=${Date.now()}`, {
         headers: this.getHeaders(),
         cache: 'no-store'
       });
       if (res.ok) {
+        serverReachable = true;
         const serverWorkouts: Workout[] = await res.json();
         if (Array.isArray(serverWorkouts) && serverWorkouts.length > 0) {
           for (const sw of serverWorkouts) {
@@ -540,13 +556,14 @@ export const api = {
               if (delSet.has(sw.id)) {
                 continue;
               }
+              serverMap.set(sw.id, sw);
               const existing = workoutMap.get(sw.id);
               if (!existing) {
                 workoutMap.set(sw.id, sw);
               } else {
                 const exSets = existing.totalSets || (existing.exercises ? existing.exercises.reduce((acc, e) => acc + (Array.isArray(e.sets) ? e.sets.length : (typeof e.sets === 'number' ? e.sets : 0)), 0) : 0);
                 const swSets = sw.totalSets || (sw.exercises ? sw.exercises.reduce((acc, e) => acc + (Array.isArray(e.sets) ? e.sets.length : (typeof e.sets === 'number' ? e.sets : 0)), 0) : 0);
-                if (swSets >= exSets || sw.completedAt) {
+                if (swSets > exSets || (!existing.completedAt && Boolean(sw.completedAt))) {
                   workoutMap.set(sw.id, { ...existing, ...sw });
                 }
               }
@@ -560,11 +577,14 @@ export const api = {
 
     const mergedList = Array.from(workoutMap.values()).filter(w => {
       if (!isGenuineWorkout(w) || delSet.has(w.id)) return false;
+      if (!isGuest && isShowcaseOrSeedWorkout(w)) return false;
       if (activeUserId && w.userId && w.userId !== activeUserId) {
+        if (w.userId === 'usr_guest_demo' || activeUserId === 'usr_guest_demo') {
+          return false;
+        }
         const isCrossDeviceCompatible =
           w.userId === 'usr_athlete_local' ||
           w.userId === 'usr_default' ||
-          w.userId === 'usr_guest_demo' ||
           w.userId === 'usr_karam_owner' ||
           w.userId.startsWith('fb_') ||
           !w.userId.startsWith('usr_') ||
@@ -591,15 +611,34 @@ export const api = {
     // 4. Save consolidated workouts back to storage vault safely
     await storageVault.saveWorkouts(mergedList, false);
 
-    // Auto-Heal: Sync with Firestore and server
-    if (!isGuest && currentFirebaseUser?.uid && mergedList.length > 0) {
+    // Auto-Heal: Only upload workouts genuinely missing or newer than Firestore/Server (prevents quota exhaustion)
+    const countSets = (wk: Workout) =>
+      wk.totalSets || (wk.exercises ? wk.exercises.reduce((acc, e) => acc + (Array.isArray(e.sets) ? e.sets.length : (typeof e.sets === 'number' ? e.sets : 0)), 0) : 0);
+
+    if (fbUid && mergedList.length > 0 && !isFirestoreWriteQuotaPaused()) {
       for (const w of mergedList) {
-        saveWorkoutToFirestore(currentFirebaseUser.uid, w).catch(() => {});
+        const fw = firestoreMap.get(w.id);
+        if (!fw || countSets(w) > countSets(fw) || (!fw.completedAt && Boolean(w.completedAt))) {
+          saveWorkoutToFirestore(fbUid, w).catch(() => {});
+        }
       }
     }
 
-    if (mergedList.length > 0) {
-      this.syncWorkouts(mergedList).catch(() => {});
+    if (serverReachable && mergedList.length > 0) {
+      const missingOnServer = mergedList.filter(w => {
+        const sw = serverMap.get(w.id);
+        return !sw || countSets(w) > countSets(sw) || (!sw.completedAt && Boolean(w.completedAt));
+      });
+      if (missingOnServer.length > 0) {
+        fetch(`${BASE_URL}/workouts/sync`, {
+          method: 'POST',
+          headers: this.getHeaders(),
+          body: JSON.stringify({
+            workouts: missingOnServer,
+            deletedWorkoutIds: Array.from(delSet)
+          })
+        }).catch(() => {});
+      }
     }
 
     return mergedList;
@@ -622,7 +661,7 @@ export const api = {
       } catch {
         return '';
       }
-    })();
+    })() || 'usr_karam_owner';
     if (activeUserId && !workout.userId) {
       workout.userId = activeUserId;
     }
@@ -630,21 +669,23 @@ export const api = {
     // 1. Instant local vault persistence (zero latency, zero risk)
     const updatedLocal = await storageVault.saveWorkout(workout);
 
-    // 2. Direct Cloud Firestore write (permanent, never wiped on redeploy)
-    const currentFirebaseUser = auth.currentUser;
-    if (currentFirebaseUser?.uid) {
-      saveWorkoutToFirestore(currentFirebaseUser.uid, workout).catch(err => {
-        console.warn('[Firestore] Real-time workout write warning:', err);
+    // 2. Direct Cloud Firestore write when authenticated (synchronized across mobile and desktop)
+    if (activeUserId !== 'usr_guest_demo' && auth.currentUser?.uid) {
+      saveWorkoutToFirestore(auth.currentUser.uid, workout).catch(err => {
+        console.warn('[Firestore] Real-time workout write notice:', err);
       });
     }
 
-    // 3. Persist to server backend
+    // 3. Persist to server backend (with 10s timeout so flaky mobile networks never hang)
     try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 10000);
       const res = await fetch(`${BASE_URL}/workouts`, {
         method: 'POST',
         headers: this.getHeaders(),
-        body: JSON.stringify(workout)
-      });
+        body: JSON.stringify(workout),
+        signal: controller.signal
+      }).finally(() => clearTimeout(timeoutId));
       if (res.ok) {
         const data = await res.json();
         if (data.workouts) {
@@ -676,9 +717,12 @@ export const api = {
     // 1. Persistent Tombstone + Instant eradication from Storage Vault
     const remaining = await storageVault.deleteWorkout(id);
 
-    // 2. Delete from Cloud Firestore
-    const currentFirebaseUser = auth.currentUser;
-    if (currentFirebaseUser?.uid) {
+    // 2. Delete from Cloud Firestore when authenticated
+    let currentFirebaseUser = auth.currentUser;
+    if (!currentFirebaseUser) {
+      currentFirebaseUser = await waitForFirebaseAuth(800);
+    }
+    if (currentFirebaseUser?.uid && currentFirebaseUser.uid !== 'usr_guest_demo') {
       deleteWorkoutFromFirestore(currentFirebaseUser.uid, id).catch(err => {
         console.warn('[Firestore] Delete workout warning:', err);
       });
@@ -844,7 +888,7 @@ export const api = {
         const templates = await res.json();
         if (Array.isArray(templates) && templates.length > 0) {
           await storageVault.saveTemplates(templates);
-          if (currentFirebaseUser?.uid) {
+          if (currentFirebaseUser?.uid && !isFirestoreWriteQuotaPaused()) {
             for (const t of templates) {
               saveTemplateToFirestore(currentFirebaseUser.uid, t).catch(() => {});
             }
@@ -855,7 +899,16 @@ export const api = {
     } catch {}
 
     const vaulted = await storageVault.getTemplates();
-    if (vaulted && vaulted.length > 0) return vaulted;
+    if (vaulted && vaulted.length > 0) {
+      const existingIds = new Set(vaulted.map(t => t.id));
+      const missing = WORKOUT_TEMPLATES.filter(t => !existingIds.has(t.id));
+      if (missing.length > 0) {
+        const merged = [...vaulted, ...missing];
+        await storageVault.saveTemplates(merged);
+        return merged;
+      }
+      return vaulted;
+    }
     return WORKOUT_TEMPLATES;
   },
 
@@ -932,7 +985,7 @@ export const api = {
         const prs = await res.json();
         if (Array.isArray(prs) && prs.length > 0) {
           await storageVault.saveRecords(prs);
-          if (currentFirebaseUser?.uid) {
+          if (currentFirebaseUser?.uid && !isFirestoreWriteQuotaPaused()) {
             for (const r of prs) {
               savePersonalRecordToFirestore(currentFirebaseUser.uid, r).catch(() => {});
             }
@@ -960,11 +1013,23 @@ export const api = {
     radar?: TrainingRadar;
   }> {
     try {
+      const activeUserId = (() => {
+        try { return localStorage.getItem('training_intel_user_id') || ''; } catch { return ''; }
+      })() || 'usr_karam_owner';
+      const isGuest = activeUserId === 'usr_guest_demo';
+
       const payload = {
         workouts: localData?.workouts || (await storageVault.getWorkouts()),
         templates: localData?.templates || (await storageVault.getTemplates()),
         profile: localData?.profile || (await storageVault.getProfile())
       };
+
+      const fbUid = auth.currentUser?.uid;
+      if (!isGuest && fbUid && payload.workouts && payload.workouts.length > 0 && !isFirestoreWriteQuotaPaused()) {
+        for (const w of payload.workouts) {
+          saveWorkoutToFirestore(fbUid, w).catch(() => {});
+        }
+      }
 
       const res = await fetch(`${BASE_URL}/data/sync`, {
         method: 'POST',

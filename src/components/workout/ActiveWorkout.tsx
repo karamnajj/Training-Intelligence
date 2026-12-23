@@ -18,9 +18,15 @@ import {
   saveActiveWorkoutSession,
   clearActiveWorkoutSession,
   computeCurrentElapsedSeconds,
-  toDateTimeLocal
+  toDateTimeLocal,
+  DEFAULT_INACTIVITY_TIMEOUT_MS,
+  INACTIVITY_WARNING_BEFORE_MS,
+  getSavedInactivityTimeoutMs,
+  saveInactivityTimeoutMs,
+  pauseSessionIfInactive
 } from '../../lib/activeWorkoutStorage';
 import { checkActiveSetPR } from '../../lib/prMath';
+import { isGenericWorkoutName, suggestWorkoutName } from '../../lib/workoutRecommendation';
 import { nativeHaptics } from '../../lib/nativeBridge';
 import { ExerciseSelectorModal } from './ExerciseSelectorModal';
 import { PlateCalculatorModal } from './PlateCalculatorModal';
@@ -40,13 +46,15 @@ import {
   Play,
   Pause,
   Minimize2,
-  Trophy
+  Trophy,
+  Loader2,
+  Sparkles
 } from 'lucide-react';
 
 interface ActiveWorkoutProps {
   initialWorkout?: Partial<Workout>;
   previousWorkouts: Workout[];
-  onFinishWorkout: (workout: Workout) => void;
+  onFinishWorkout: (workout: Workout) => void | Promise<void>;
   onCancelWorkout: () => void;
   onMinimize?: () => void;
 }
@@ -139,6 +147,9 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
       setIsTimerRunning(false);
     } else {
       lastResumedAtRef.current = Date.now();
+      lastActivityAtRef.current = lastResumedAtRef.current;
+      setShowInactivityWarning(false);
+      setAutoPausedForInactivity(false);
       setIsTimerRunning(true);
     }
   };
@@ -170,6 +181,17 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
   const [showPlateCalculator, setShowPlateCalculator] = useState(false);
   const [plateCalcInitialWeight, setPlateCalcInitialWeight] = useState<number>(60);
   const [showFinishModal, setShowFinishModal] = useState(false);
+  const [isSavingWorkout, setIsSavingWorkout] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const isSubmittingRef = useRef(false);
+  const [showTimerSettings, setShowTimerSettings] = useState(false);
+  const [inactivityTimeoutMs, setInactivityTimeoutMs] = useState<number>(savedSession?.inactivityTimeoutMs || getSavedInactivityTimeoutMs());
+  const [showInactivityWarning, setShowInactivityWarning] = useState(false);
+  const [inactivitySecondsLeft, setInactivitySecondsLeft] = useState<number>(Math.ceil(INACTIVITY_WARNING_BEFORE_MS / 1000));
+  const [autoPausedForInactivity, setAutoPausedForInactivity] = useState<boolean>(savedSession?.pausedByInactivity || false);
+  const lastActivityAtRef = useRef<number>(savedSession?.lastActivityAt || Date.now());
+  const lastActivityPersistRef = useRef<number>(0);
+  const timerSettingsRef = useRef<HTMLDivElement | null>(null);
 
   // Synchronize state to persistent localStorage
   const syncToStorage = useCallback(() => {
@@ -183,6 +205,9 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
       accumulatedSeconds: accumulatedSecondsRef.current,
       lastResumedAt: isTimerRunning ? (lastResumedAtRef.current || Date.now()) : null,
       isTimerRunning,
+      lastActivityAt: lastActivityAtRef.current,
+      inactivityTimeoutMs,
+      pausedByInactivity: autoPausedForInactivity,
       restTimerSeconds,
       restTimerTotal,
       restEndTimestamp: restEndTimestampRef.current,
@@ -197,6 +222,8 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
     workoutDateTime,
     exercises,
     isTimerRunning,
+    inactivityTimeoutMs,
+    autoPausedForInactivity,
     restTimerSeconds,
     restTimerTotal,
     isRestPaused
@@ -206,6 +233,88 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
   useEffect(() => {
     syncToStorage();
   }, [syncToStorage]);
+
+  const pauseForInactivity = useCallback(() => {
+    if (!isTimerRunning) return;
+    const now = Date.now();
+    const stored = getActiveWorkoutSession();
+    const normalized = stored ? pauseSessionIfInactive(stored, now) : null;
+    if (normalized && !normalized.isTimerRunning) {
+      accumulatedSecondsRef.current = normalized.accumulatedSeconds;
+    } else {
+      const pauseAt = Math.max(lastResumedAtRef.current, lastActivityAtRef.current + inactivityTimeoutMs);
+      accumulatedSecondsRef.current += Math.max(0, Math.floor((pauseAt - lastResumedAtRef.current) / 1000));
+    }
+    lastResumedAtRef.current = 0;
+    setElapsedSeconds(accumulatedSecondsRef.current);
+    setIsTimerRunning(false);
+    setShowInactivityWarning(false);
+    setAutoPausedForInactivity(true);
+    if (stored) {
+      saveActiveWorkoutSession({
+        ...stored,
+        accumulatedSeconds: accumulatedSecondsRef.current,
+        lastResumedAt: null,
+        isTimerRunning: false,
+        pausedByInactivity: true,
+        lastActivityAt: lastActivityAtRef.current,
+        inactivityTimeoutMs,
+        updatedAt: now
+      });
+    }
+  }, [isTimerRunning, inactivityTimeoutMs]);
+
+  // Close timer settings popover when clicking outside
+  useEffect(() => {
+    if (!showTimerSettings) return;
+    const handleOutside = (e: PointerEvent) => {
+      if (timerSettingsRef.current && !timerSettingsRef.current.contains(e.target as Node)) {
+        setShowTimerSettings(false);
+      }
+    };
+    document.addEventListener('pointerdown', handleOutside);
+    return () => document.removeEventListener('pointerdown', handleOutside);
+  }, [showTimerSettings]);
+
+  // Workout interaction resets idleness; a passive rest countdown does not.
+  useEffect(() => {
+    const markActivity = () => {
+      if (!isTimerRunning) return;
+      const now = Date.now();
+      lastActivityAtRef.current = now;
+      setShowInactivityWarning(false);
+      if (now - lastActivityPersistRef.current >= 1500) {
+        lastActivityPersistRef.current = now;
+        syncToStorage();
+      }
+    };
+    const checkInactivity = () => {
+      if (!isTimerRunning) return;
+      const idleMs = Date.now() - lastActivityAtRef.current;
+      const remainingMs = inactivityTimeoutMs - idleMs;
+      if (remainingMs <= 0) {
+        pauseForInactivity();
+      } else if (remainingMs <= INACTIVITY_WARNING_BEFORE_MS) {
+        setShowInactivityWarning(true);
+        setInactivitySecondsLeft(Math.max(1, Math.ceil(remainingMs / 1000)));
+      } else {
+        setShowInactivityWarning(false);
+      }
+    };
+    document.addEventListener('pointerdown', markActivity, true);
+    document.addEventListener('keydown', markActivity, true);
+    document.addEventListener('visibilitychange', checkInactivity);
+    window.addEventListener('focus', checkInactivity);
+    const interval = window.setInterval(checkInactivity, 1000);
+    checkInactivity();
+    return () => {
+      document.removeEventListener('pointerdown', markActivity, true);
+      document.removeEventListener('keydown', markActivity, true);
+      document.removeEventListener('visibilitychange', checkInactivity);
+      window.removeEventListener('focus', checkInactivity);
+      window.clearInterval(interval);
+    };
+  }, [isTimerRunning, inactivityTimeoutMs, pauseForInactivity, syncToStorage]);
 
   // Periodic 3-second heartbeat to keep wall-clock time fresh
   useEffect(() => {
@@ -251,7 +360,7 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
     }
   }, [initialWorkout]);
 
-  // Workout Timer Effect: High-precision wall-clock synchronization
+  // Workout Timer Effect: High-precision wall-clock synchronization (capped at inactivity cutoff)
   useEffect(() => {
     const updateElapsed = () => {
       if (!isTimerRunning) {
@@ -261,7 +370,8 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
       if (!lastResumedAtRef.current) {
         lastResumedAtRef.current = Date.now();
       }
-      const currentSlice = Math.max(0, Math.floor((Date.now() - lastResumedAtRef.current) / 1000));
+      const cutoff = Math.min(Date.now(), lastActivityAtRef.current + inactivityTimeoutMs);
+      const currentSlice = Math.max(0, Math.floor((cutoff - lastResumedAtRef.current) / 1000));
       setElapsedSeconds(accumulatedSecondsRef.current + currentSlice);
     };
 
@@ -283,7 +393,7 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
       document.removeEventListener('visibilitychange', handleSync);
       window.removeEventListener('focus', handleSync);
     };
-  }, [isTimerRunning]);
+  }, [isTimerRunning, inactivityTimeoutMs]);
 
   // Audio chime player for rest completion
   const playTimerChime = () => {
@@ -441,13 +551,69 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
-  // Find previous performance for progressive overload
-  const getPreviousPerformance = (exerciseId: string) => {
+  // Find previous performance for progressive overload (excluding current workout)
+  const getPreviousPerformance = (exerciseId: string, exerciseName: string) => {
+    const normName = (exerciseName || '').trim().toLowerCase();
     for (const w of previousWorkouts) {
-      const match = w.exercises?.find(e => e.exerciseId === exerciseId);
+      if (w.id === workoutIdRef.current) continue;
+      const match = w.exercises?.find(
+        e => e.exerciseId === exerciseId || (normName && e.exerciseName?.trim().toLowerCase() === normName)
+      );
       if (match && Array.isArray(match.sets) && match.sets.length > 0) {
         return match;
       }
+    }
+    return null;
+  };
+
+  // Find all-time PR for an exercise across ALL previous workouts and completed sets in current session
+  const getExercisePR = (exerciseId: string, exerciseName: string, isBWMode: boolean) => {
+    const normName = (exerciseName || '').trim().toLowerCase();
+    let bestWeight = 0;
+    let bestRepsAtMaxWeight = 0;
+    let bestBwReps = 0;
+    let hasData = false;
+
+    const inspectSets = (setsArr: WorkoutSet[]) => {
+      for (const s of setsArr) {
+        if (!s || !s.completed || s.type === 'warmup') continue;
+        const wt = Number(s.weightKg) || 0;
+        const rp = Number(s.reps) || 0;
+        if (rp <= 0) continue;
+        hasData = true;
+        const sBW = isBWMode && Boolean(s.isBodyweight || wt === 0);
+        if (!sBW && wt > 0) {
+          if (wt > bestWeight || (wt === bestWeight && rp > bestRepsAtMaxWeight)) {
+            bestWeight = wt;
+            bestRepsAtMaxWeight = rp;
+          }
+        } else if (rp > bestBwReps) {
+          bestBwReps = rp;
+        }
+      }
+    };
+
+    for (const w of previousWorkouts || []) {
+      if (w.id === workoutIdRef.current) continue;
+      for (const e of w.exercises || []) {
+        const idMatches = e.exerciseId === exerciseId;
+        const nameMatches = Boolean(normName && e.exerciseName?.trim().toLowerCase() === normName);
+        if (!idMatches && !nameMatches) continue;
+        if (Array.isArray(e.sets)) inspectSets(e.sets);
+      }
+    }
+
+    const currentEx = exercises.find(e => e.exerciseId === exerciseId);
+    if (currentEx && Array.isArray(currentEx.sets)) {
+      inspectSets(currentEx.sets);
+    }
+
+    if (!hasData) return null;
+    if (bestWeight > 0) {
+      return { label: `${bestWeight}kg × ${bestRepsAtMaxWeight}` };
+    }
+    if (bestBwReps > 0) {
+      return { label: `BW × ${bestBwReps}` };
     }
     return null;
   };
@@ -727,58 +893,76 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
   }, [exercises, previousWorkouts]);
 
   // Finish Workout
-  const handleCompleteWorkout = () => {
-    nativeHaptics.success();
-    const chosenStartDate = new Date(workoutDateTime);
-    const durationSeconds = Math.max(60, elapsedSeconds);
-    const completedDate = new Date(chosenStartDate.getTime() + durationSeconds * 1000);
-
-    const finalExercises = exercises.map(ex => {
-      const sets = Array.isArray(ex.sets) ? ex.sets : [];
-      return {
-        ...ex,
-        sets: sets.map((s, sIdx) => {
-          if (!s || !s.completed) return s;
-          const prior = sets.slice(0, sIdx).filter(ps => ps && ps.completed);
-          const pr = checkActiveSetPR(s, ex.exerciseId, ex.exerciseName, previousWorkouts, prior);
-          if (pr.isPR) {
-            return {
-              ...s,
-              isPR: true,
-              prType: pr.prType
-            };
-          }
-          return s;
-        })
-      };
-    });
-
-    const finalWorkout: Workout = {
-      id: workoutIdRef.current,
-      name: workoutName.trim() || 'Logged Workout',
-      startedAt: chosenStartDate.toISOString(),
-      completedAt: completedDate.toISOString(),
-      durationSeconds: durationSeconds,
-      notes: workoutNotes,
-      totalVolumeKg: stats.volume,
-      totalSets: stats.completedSets,
-      musclesTrained: stats.targetedMuscles,
-      exercises: finalExercises,
-      prCount: totalSessionPRs
-    };
+  const handleCompleteWorkout = async () => {
+    if (isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
+    setIsSavingWorkout(true);
+    setSaveError(null);
 
     try {
-      confetti({
-        particleCount: 100,
-        spread: 70,
-        origin: { y: 0.6 }
-      });
-    } catch {
-      // ignore
-    }
+      nativeHaptics.success();
+      const rawStart = new Date(workoutDateTime);
+      const chosenStartDate = isNaN(rawStart.getTime()) ? new Date() : rawStart;
+      const durationSeconds = Math.max(60, Number.isFinite(elapsedSeconds) ? elapsedSeconds : 60);
+      const completedDate = new Date(chosenStartDate.getTime() + durationSeconds * 1000);
 
-    clearActiveWorkoutSession();
-    onFinishWorkout(finalWorkout);
+      const finalExercises = exercises.map(ex => {
+        const sets = Array.isArray(ex.sets) ? ex.sets : [];
+        return {
+          ...ex,
+          sets: sets.map((s, sIdx) => {
+            if (!s || !s.completed) return s;
+            const prior = sets.slice(0, sIdx).filter(ps => ps && ps.completed);
+            const pr = checkActiveSetPR(s, ex.exerciseId, ex.exerciseName, previousWorkouts, prior);
+            if (pr.isPR) {
+              return {
+                ...s,
+                isPR: true,
+                prType: pr.prType
+              };
+            }
+            return s;
+          })
+        };
+      });
+
+      const rawName = workoutName.trim();
+      const resolvedName =
+        isGenericWorkoutName(rawName) && finalExercises.length > 0
+          ? suggestWorkoutName(finalExercises, previousWorkouts, EXERCISES_MAP)
+          : (rawName || 'Upper');
+
+      const finalWorkout: Workout = {
+        id: workoutIdRef.current,
+        name: resolvedName,
+        startedAt: chosenStartDate.toISOString(),
+        completedAt: completedDate.toISOString(),
+        durationSeconds: durationSeconds,
+        notes: workoutNotes,
+        totalVolumeKg: stats.volume,
+        totalSets: stats.completedSets,
+        musclesTrained: stats.targetedMuscles,
+        exercises: finalExercises,
+        prCount: totalSessionPRs
+      };
+
+      try {
+        confetti({
+          particleCount: 100,
+          spread: 70,
+          origin: { y: 0.6 }
+        });
+      } catch {
+        // ignore
+      }
+
+      await Promise.resolve(onFinishWorkout(finalWorkout));
+    } catch (err) {
+      console.error('[ActiveWorkout] Failed to save workout:', err);
+      setSaveError('Could not save your workout. Please try again.');
+      isSubmittingRef.current = false;
+      setIsSavingWorkout(false);
+    }
   };
 
   const parsedDate = new Date(workoutDateTime);
@@ -786,7 +970,7 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
   return (
     <div className="min-h-screen bg-slate-900 text-slate-100 flex flex-col">
       {/* Sticky Top Gym Command Bar */}
-      <header className="sticky top-0 z-40 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 px-3 sm:px-6 py-2.5 sm:py-3 w-full overflow-hidden">
+      <header className="sticky top-0 z-40 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 px-3 sm:px-6 py-2.5 sm:py-3 w-full">
         <div className="max-w-4xl mx-auto flex items-center justify-between gap-2 sm:gap-4 min-w-0">
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <button
@@ -865,6 +1049,61 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
               </span>
             </button>
 
+            <div ref={timerSettingsRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setShowTimerSettings(value => !value)}
+                className={`p-1.5 sm:p-2 rounded-xl transition-colors ${
+                  showTimerSettings
+                    ? 'bg-blue-600/30 text-blue-300 border border-blue-500/40'
+                    : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                }`}
+                title="Workout timer auto-pause settings"
+                aria-label="Workout timer auto-pause settings"
+                aria-expanded={showTimerSettings}
+              >
+                <Settings2 className="w-4 h-4" />
+              </button>
+
+              {showTimerSettings && (
+                <div className="absolute right-0 top-full mt-2 z-50 w-64 rounded-xl border border-slate-700 bg-slate-800 p-3 shadow-2xl">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="workout-inactivity-timeout" className="text-xs font-bold text-white">Auto-pause after inactivity</label>
+                    <button
+                      type="button"
+                      onClick={() => setShowTimerSettings(false)}
+                      className="text-slate-400 hover:text-white p-0.5 rounded"
+                      aria-label="Close timer settings"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-400 leading-snug">
+                    Stops the clock automatically if you forget to finish. Warns 5 minutes before pausing.
+                  </p>
+                  <select
+                    id="workout-inactivity-timeout"
+                    value={inactivityTimeoutMs}
+                    onChange={event => {
+                      const value = Number(event.target.value);
+                      setInactivityTimeoutMs(value);
+                      saveInactivityTimeoutMs(value);
+                      lastActivityAtRef.current = Date.now();
+                      setShowInactivityWarning(false);
+                    }}
+                    className="mt-2 w-full rounded-lg border border-slate-600 bg-slate-900 px-2.5 py-2 text-sm text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                  >
+                    {[15, 20, 30, 45, 60].map(minutes => (
+                      <option key={minutes} value={minutes * 60000}>{minutes} minutes</option>
+                    ))}
+                  </select>
+                  <p className="mt-2 text-[10px] text-slate-400">
+                    Default: {DEFAULT_INACTIVITY_TIMEOUT_MS / 60000} minutes. Progress is saved automatically.
+                  </p>
+                </div>
+              )}
+            </div>
+
             {onMinimize && (
               <button
                 type="button"
@@ -883,6 +1122,9 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
                   setShowExerciseSelector(true);
                   return;
                 }
+                if (isGenericWorkoutName(workoutName) && exercises.length > 0) {
+                  setWorkoutName(suggestWorkoutName(exercises, previousWorkouts, EXERCISES_MAP));
+                }
                 setShowFinishModal(true);
               }}
               className="flex items-center gap-1 sm:gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-lg shadow-emerald-950 transition-all shrink-0"
@@ -892,6 +1134,57 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
             </button>
           </div>
         </div>
+
+        {(showInactivityWarning || autoPausedForInactivity) && (
+          <div
+            className={`max-w-4xl mx-auto mt-2 rounded-xl border px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 ${
+              autoPausedForInactivity
+                ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                : 'border-blue-500/40 bg-blue-500/10 text-blue-200'
+            }`}
+            role="status"
+            aria-live="polite"
+          >
+            <span>
+              {autoPausedForInactivity
+                ? `Timer auto-paused after ${inactivityTimeoutMs / 60000} min without workout activity. Your workout is saved.`
+                : `No workout activity detected — auto-pausing in ${formatTime(inactivitySecondsLeft)}.`}
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {autoPausedForInactivity ? (
+                <button
+                  type="button"
+                  onClick={toggleWorkoutTimer}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] transition-colors"
+                >
+                  <Play className="w-3 h-3 fill-current" />
+                  Resume Timer
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      lastActivityAtRef.current = Date.now();
+                      setShowInactivityWarning(false);
+                      syncToStorage();
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-[11px] transition-colors"
+                  >
+                    Keep Going
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleWorkoutTimer}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-[11px] transition-colors border border-slate-700"
+                  >
+                    Pause Now
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Live Rest Timer Bar (if active or completed notice) */}
         {(restTimerSeconds !== null || restCompletedNotice) && (
@@ -1034,11 +1327,12 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
           const def = EXERCISES_MAP[ex.exerciseId];
           const isBWCompatible = isBodyweightExercise(ex.exerciseId, ex.exerciseName, def?.equipment);
           const isBW = isBWCompatible ? (ex.isBodyweight ?? true) : false;
-          const prev = getPreviousPerformance(ex.exerciseId);
+          const prev = getPreviousPerformance(ex.exerciseId, ex.exerciseName);
           const prevSets = Array.isArray(prev?.sets) ? prev.sets : [];
           const overloadAdvice = prev && prevSets.length > 0
             ? calculateProgressiveOverload(prevSets.map(s => ({ weightKg: s.weightKg, reps: s.reps })))
             : null;
+          const exercisePR = getExercisePR(ex.exerciseId, ex.exerciseName, isBW);
           const currentSets = Array.isArray(ex.sets) ? ex.sets : [];
 
           return (
@@ -1132,27 +1426,40 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
                 </div>
               </div>
 
-              {/* Previous History & Overload Intelligence Banner */}
-              {prev && prevSets.length > 0 && (
+              {/* Previous History, All-Time PR & Overload Intelligence Banner */}
+              {((prev && prevSets.length > 0) || exercisePR) && (
                 <div className="px-3.5 sm:px-4 py-2 bg-blue-950/30 border-b border-blue-900/40 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2">
-                    <span className="text-slate-400">Previous:</span>
-                    <span className="font-mono text-slate-200">
-                      {prevSets.map(s => {
-                        const isBWSet = isBW && (s.isBodyweight || s.weightKg === 0);
-                        if (isBWSet) {
-                          return s.weightKg > 0 ? `BW+${s.weightKg}kg×${s.reps}` : `BW×${s.reps}`;
-                        }
-                        return `${s.weightKg}kg×${s.reps}`;
-                      }).join(' | ')}
-                    </span>
-                  </div>
-                  {overloadAdvice && (
-                    <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-blue-900/50 border border-blue-500/30 text-blue-300 font-semibold text-[11px]">
-                      <TrendingUp className="w-3 h-3 text-blue-400 shrink-0" />
-                      <span>{overloadAdvice.badge}: {isBW && overloadAdvice.recommendedWeightKg === 0 ? 'BW' : `${overloadAdvice.recommendedWeightKg}kg`} × {overloadAdvice.recommendedReps}</span>
+                  {prev && prevSets.length > 0 ? (
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-slate-400 shrink-0">Previous:</span>
+                      <span className="font-mono text-slate-200 truncate">
+                        {prevSets.map(s => {
+                          const isBWSet = isBW && (s.isBodyweight || s.weightKg === 0);
+                          if (isBWSet) {
+                            return s.weightKg > 0 ? `BW+${s.weightKg}kg×${s.reps}` : `BW×${s.reps}`;
+                          }
+                          return `${s.weightKg}kg×${s.reps}`;
+                        }).join(' | ')}
+                      </span>
                     </div>
+                  ) : (
+                    <span className="text-slate-400">All-time best</span>
                   )}
+
+                  <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+                    {exercisePR && (
+                      <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-amber-300 font-semibold text-[11px] tabular-nums">
+                        <Trophy className="w-3 h-3 text-amber-400 shrink-0" />
+                        <span>PR: {exercisePR.label}</span>
+                      </div>
+                    )}
+                    {overloadAdvice && overloadAdvice.strategy !== 'maintain_and_consolidate' && (
+                      <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-blue-900/50 border border-blue-500/30 text-blue-300 font-semibold text-[11px] tabular-nums">
+                        <TrendingUp className="w-3 h-3 text-blue-400 shrink-0" />
+                        <span>{overloadAdvice.badge}: {isBW && overloadAdvice.recommendedWeightKg === 0 ? 'BW' : `${overloadAdvice.recommendedWeightKg}kg`} × {overloadAdvice.recommendedReps}</span>
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -1498,8 +1805,11 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
                 <Check className="w-5 h-5 text-emerald-400" /> Finish Workout Session
               </h3>
               <button
-                onClick={() => setShowFinishModal(false)}
-                className="text-slate-400 hover:text-white p-1"
+                onClick={() => {
+                  if (!isSavingWorkout) setShowFinishModal(false);
+                }}
+                disabled={isSavingWorkout}
+                className="text-slate-400 hover:text-white p-1 disabled:opacity-40"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1507,9 +1817,33 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
 
             {/* Overview Stats Card */}
             <div className="p-4 rounded-2xl bg-slate-800/70 border border-slate-700/60 space-y-3">
-              <div className="flex justify-between items-center text-xs">
-                <span className="text-slate-400">Workout Name:</span>
-                <span className="font-bold text-white">{workoutName}</span>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-400">Workout Name</span>
+                  {exercises.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={isSavingWorkout}
+                      onClick={() => {
+                        const suggested = suggestWorkoutName(exercises, previousWorkouts, EXERCISES_MAP);
+                        setWorkoutName(suggested);
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-400 hover:text-blue-300 disabled:opacity-40 cursor-pointer"
+                      title="Suggest name from your previous workout plan"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      Auto-name
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  value={workoutName}
+                  disabled={isSavingWorkout}
+                  onChange={e => setWorkoutName(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900/90 border border-slate-700 focus:border-blue-500 focus:outline-hidden text-sm font-bold text-white"
+                  placeholder="e.g. Arms, Chest & Back, Upper anterior"
+                />
               </div>
               <div className="flex justify-between items-center text-xs">
                 <span className="text-slate-400">Date & Time:</span>
@@ -1527,19 +1861,34 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
               </div>
             </div>
 
+            {saveError && (
+              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs font-medium">
+                {saveError}
+              </div>
+            )}
+
             <div className="flex gap-2 pt-2">
               <button
                 onClick={() => setShowFinishModal(false)}
-                className="flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs"
+                disabled={isSavingWorkout}
+                className="flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Keep Lifting
               </button>
               <button
                 id="confirm-finish-workout-btn"
                 onClick={handleCompleteWorkout}
-                className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md shadow-emerald-950 transition-all active:scale-[0.98]"
+                disabled={isSavingWorkout}
+                className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:bg-emerald-700/80 disabled:cursor-not-allowed text-white font-bold text-xs shadow-md shadow-emerald-950 transition-all active:scale-[0.98] flex items-center justify-center gap-1.5"
               >
-                Save & Log Session
+                {isSavingWorkout ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Saving...
+                  </>
+                ) : (
+                  'Save & Log Session'
+                )}
               </button>
             </div>
           </div>
@@ -1555,6 +1904,8 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
             setSubstitutingExerciseIndex(null);
           }}
           title={substitutingExerciseIndex !== null ? 'Substitute Exercise' : 'Add Exercise'}
+          previousWorkouts={previousWorkouts}
+          currentWorkoutId={workoutIdRef.current}
         />
       )}
 

@@ -207,9 +207,13 @@ export function checkActiveSetPR(
   let historicalMaxRepsAtWeight = 0;
   let hasAnyHistoricalData = false;
 
+  const normalizedExName = (exerciseName || '').trim().toLowerCase();
+
   for (const pw of previousWorkouts || []) {
     for (const ex of pw.exercises || []) {
-      if (ex.exerciseId !== exerciseId) continue;
+      const idMatches = ex.exerciseId === exerciseId;
+      const nameMatches = Boolean(normalizedExName && ex.exerciseName?.trim().toLowerCase() === normalizedExName);
+      if (!idMatches && !nameMatches) continue;
       const setsArr = normalizeSets(ex.sets);
       for (const s of setsArr) {
         if (!s || !s.completed) continue;

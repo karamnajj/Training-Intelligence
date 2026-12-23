@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { WorkoutTemplate, Exercise, MuscleId } from '../../types';
+import { WorkoutTemplate, Exercise, MuscleId, Workout } from '../../types';
 import { MUSCLE_CATALOG, getMuscleBroName } from '../../lib/muscleMath';
 import { EXERCISES_MAP } from '../../lib/exerciseDatabase';
 import { ExerciseSelectorModal } from '../workout/ExerciseSelectorModal';
@@ -22,6 +22,7 @@ import {
 
 interface TemplatesViewProps {
   templates: WorkoutTemplate[];
+  previousWorkouts?: Workout[];
   onStartTemplate: (template: WorkoutTemplate) => void;
   onSaveTemplate: (template: WorkoutTemplate) => void;
   onDeleteTemplate: (id: string) => void;
@@ -29,6 +30,7 @@ interface TemplatesViewProps {
 
 export const TemplatesView: React.FC<TemplatesViewProps> = ({
   templates,
+  previousWorkouts = [],
   onStartTemplate,
   onSaveTemplate,
   onDeleteTemplate
@@ -617,6 +619,7 @@ export const TemplatesView: React.FC<TemplatesViewProps> = ({
         <ExerciseSelectorModal
           onSelect={handleAddExercise}
           onClose={() => setShowExerciseSelector(false)}
+          previousWorkouts={previousWorkouts}
         />
       )}
     </div>

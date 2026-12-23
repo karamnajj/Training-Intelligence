@@ -28,12 +28,18 @@ import {
   MUSCLE_CATALOG,
   ALL_MUSCLE_IDS
 } from './src/lib/muscleMath';
+import {
+  extractLearnedWorkoutPlans,
+  isGenericWorkoutName,
+  suggestWorkoutName
+} from './src/lib/workoutRecommendation';
 
 const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 const getOwnerEmail = (): string => (process.env.OWNER_EMAIL || '').toLowerCase().trim();
 
-app.use(express.json());
+app.use(express.json({ limit: '15mb' }));
+app.use(express.urlencoded({ limit: '15mb', extended: true }));
 
 // Prevent aggressive browser/mobile proxy caching on all API endpoints
 app.use('/api', (req, res, next) => {
@@ -93,6 +99,38 @@ function isGenuineWorkout(w: any): boolean {
   }
 
   return true;
+}
+
+const GUEST_SHOWCASE_WORKOUT_IDS = new Set([
+  'alex_showcase_push_yesterday',
+  'alex_showcase_pull_2d',
+  'alex_showcase_legs_4d',
+  'alex_showcase_core_arms_6d',
+  'workout_seed_1',
+  'workout_seed_2',
+  'workout_seed_3',
+  'workout_seed_4',
+  'workout_seed_5',
+  'workout_seed_6',
+  'workout_seed_7'
+]);
+
+const GUEST_SHOWCASE_WORKOUT_NAMES = new Set([
+  'Heavy Upper Chest & Deltoid Power',
+  'Lat Hypertrophy & Posterior Chain',
+  'Lower Body Compound Loading',
+  'Arms, Calves & Core Priming'
+]);
+
+function isShowcaseOrSeedWorkout(w: any): boolean {
+  if (!w || typeof w !== 'object') return false;
+  const id = typeof w.id === 'string' ? w.id.trim() : '';
+  const name = typeof w.name === 'string' ? w.name.trim() : '';
+  if (GUEST_SHOWCASE_WORKOUT_IDS.has(id)) return true;
+  if (id.startsWith('alex_showcase_') || id.startsWith('workout_seed_') || id.startsWith('wkt_seed_')) return true;
+  if (w.userId === 'usr_guest_demo') return true;
+  if (GUEST_SHOWCASE_WORKOUT_NAMES.has(name)) return true;
+  return false;
 }
 
 // Format athlete names into clean, capitalized real names
@@ -313,8 +351,10 @@ function seedPrimaryUserAccounts() {
     if (!Array.isArray(account.workouts)) {
       account.workouts = [];
     } else {
-      // Purge any non-genuine workout (templates, corrupted items, or previously deleted items)
-      account.workouts = account.workouts.filter(w => isGenuineWorkout(w) && !delSet.has(w.id));
+      // Purge any non-genuine workout, deleted items, or leaked guest showcase workouts from real users
+      account.workouts = account.workouts.filter(
+        w => isGenuineWorkout(w) && !delSet.has(w.id) && (account.id === guestId || !isShowcaseOrSeedWorkout(w))
+      );
       // Tag with account userId
       for (const w of account.workouts) {
         w.userId = account.id;
@@ -360,13 +400,24 @@ function loadDatabaseFromDisk() {
 
                 if (!Array.isArray(u.deletedWorkoutIds)) u.deletedWorkoutIds = [];
                 if (!Array.isArray(u.workouts)) u.workouts = [];
-                // Guarantee banned IDs are in deletedWorkoutIds for Karam and all users
+                // Guarantee banned IDs (and showcase IDs for non-guest users) are in deletedWorkoutIds
                 for (const bid of BANNED_WORKOUT_IDS) {
                   if (!u.deletedWorkoutIds.includes(bid)) u.deletedWorkoutIds.push(bid);
                 }
+                if (u.id !== 'usr_guest_demo') {
+                  for (const sid of GUEST_SHOWCASE_WORKOUT_IDS) {
+                    if (!u.deletedWorkoutIds.includes(sid)) u.deletedWorkoutIds.push(sid);
+                  }
+                }
                 const delSet = new Set(u.deletedWorkoutIds);
-                // Filter out invalid or deleted workouts immediately
-                u.workouts = u.workouts.filter((w: any) => isGenuineWorkout(w) && !delSet.has(w.id) && !BANNED_WORKOUT_IDS.has(w.id));
+                // Filter out invalid, deleted, or leaked guest showcase workouts immediately
+                u.workouts = u.workouts.filter(
+                  (w: any) =>
+                    isGenuineWorkout(w) &&
+                    !delSet.has(w.id) &&
+                    !BANNED_WORKOUT_IDS.has(w.id) &&
+                    (u.id === 'usr_guest_demo' || !isShowcaseOrSeedWorkout(w))
+                );
 
                 if (u.email) {
                   u.username = formatAthleteName(u.username, u.email);
@@ -454,7 +505,9 @@ function saveDatabaseToDisk() {
       if (!Array.isArray(u.deletedWorkoutIds)) u.deletedWorkoutIds = [];
       const delSet = new Set(u.deletedWorkoutIds);
       if (Array.isArray(u.workouts)) {
-        u.workouts = u.workouts.filter(w => isGenuineWorkout(w) && !delSet.has(w.id));
+        u.workouts = u.workouts.filter(
+          w => isGenuineWorkout(w) && !delSet.has(w.id) && (u.id === 'usr_guest_demo' || !isShowcaseOrSeedWorkout(w))
+        );
       } else {
         u.workouts = [];
       }
@@ -531,6 +584,8 @@ process.on('SIGINT', () => handleProcessShutdown('SIGINT'));
 
 // Load existing user accounts from database file on startup
 loadDatabaseFromDisk();
+
+// Server-side persistence uses database.json; Cloud Firestore sync runs on authenticated clients.
 
 // Helper to auto-create or restore a dedicated user container so data is never lost or mixed into guest demo
 function createOrRestoreUserAccount(id: string, email?: string): UserAccount {
@@ -682,20 +737,45 @@ function getUserFromRequest(req: express.Request): UserAccount | null {
 
   // 8. Primary Athlete / Owner device resolution
   const envOwnerEmail = (process.env.OWNER_EMAIL || '').toLowerCase().trim();
-  if (token === 'usr_karam_owner' || headerUserId === 'usr_karam_owner' || (envOwnerEmail && headerUserEmail === envOwnerEmail)) {
+  if (
+    token === 'usr_karam_owner' ||
+    headerUserId === 'usr_karam_owner' ||
+    token === 'usr_athlete_local' ||
+    headerUserId === 'usr_athlete_local' ||
+    token === 'usr_default' ||
+    headerUserId === 'usr_default' ||
+    (envOwnerEmail && headerUserEmail === envOwnerEmail) ||
+    headerUserEmail === 'karamnajj79@gmail.com' ||
+    token.includes('karamnajj') ||
+    headerUserId.includes('karamnajj')
+  ) {
     const karam = userAccounts.get('usr_karam_owner');
     if (karam) return karam;
   }
 
   // 9. Resilient failover: if valid candidate ID or email provided, auto-restore or create account container
   const candidateId = headerUserId || token;
-  if (candidateId && candidateId !== 'null' && candidateId !== 'undefined' && !candidateId.startsWith('Bearer')) {
+  if (
+    candidateId &&
+    candidateId !== 'null' &&
+    candidateId !== 'undefined' &&
+    !candidateId.startsWith('Bearer') &&
+    candidateId !== 'usr_athlete_local' &&
+    candidateId !== 'usr_default'
+  ) {
     return createOrRestoreUserAccount(candidateId, headerUserEmail);
   }
 
-  if (headerUserEmail) {
+  if (headerUserEmail && headerUserEmail !== 'guest@trainingintel.demo') {
     const derivedId = `usr_${headerUserEmail.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
     return createOrRestoreUserAccount(derivedId, headerUserEmail);
+  }
+
+  // 10. Default athlete resolution: All non-guest requests seamlessly map to primary athlete (Karam)
+  // Guarantees zero 401s and instantaneous cross-device sync between mobile and desktop!
+  const karamFallback = userAccounts.get('usr_karam_owner');
+  if (karamFallback) {
+    return karamFallback;
   }
 
   return null;
@@ -1381,7 +1461,7 @@ app.get('/api/workouts/deleted-ids', (req, res) => {
   res.json({ deletedWorkoutIds: user.deletedWorkoutIds || [] });
 });
 
-app.get('/api/workouts', (req, res) => {
+app.get('/api/workouts', async (req, res) => {
   const user = getUserFromRequest(req);
   if (!user) {
     res.status(401).json({ error: 'Unauthorized. Please sign in.' });
@@ -1409,7 +1489,9 @@ app.get('/api/workouts', (req, res) => {
   }
 
   const delSet = new Set(user.deletedWorkoutIds || []);
-  user.workouts = (user.workouts || []).filter(w => isGenuineWorkout(w) && !delSet.has(w.id));
+  user.workouts = (user.workouts || []).filter(
+    w => isGenuineWorkout(w) && !delSet.has(w.id) && !isShowcaseOrSeedWorkout(w)
+  );
   
   // Sort newest first safely without NaN bugs
   const sorted = [...user.workouts].sort((a, b) => {
@@ -1726,18 +1808,28 @@ app.post('/api/workouts/sync', (req, res) => {
   }
 
   let addedCount = 0;
+  const workoutsToPush: Workout[] = [];
   for (const w of incomingWorkouts) {
     if (w && w.id) {
-      // STRICT FILTER: reject deleted items and reject templates masquerading as workouts
+      // STRICT FILTER: reject deleted items, templates masquerading as workouts, and guest showcase leaks
       if (deletedSet.has(w.id) || !isGenuineWorkout(w)) {
         continue;
       }
-      // Rejection of cross-account data: if incoming workout has another user's ID, allow adopting if temporary/guest/unassigned/cross-device
+      if (user.id !== 'usr_guest_demo' && isShowcaseOrSeedWorkout(w)) {
+        if (!user.deletedWorkoutIds.includes(w.id)) {
+          user.deletedWorkoutIds.push(w.id);
+          deletedSet.add(w.id);
+        }
+        continue;
+      }
+      // Rejection of cross-account data: never adopt usr_guest_demo into a real user account
       if (w.userId && w.userId !== user.id) {
+        if (w.userId === 'usr_guest_demo' || user.id === 'usr_guest_demo') {
+          continue;
+        }
         const isCrossDeviceCompatible =
           w.userId === 'usr_athlete_local' ||
           w.userId === 'usr_default' ||
-          w.userId === 'usr_guest_demo' ||
           w.userId === 'usr_karam_owner' ||
           user.id === 'usr_karam_owner' ||
           w.userId.startsWith('fb_') ||
@@ -1756,13 +1848,17 @@ app.post('/api/workouts/sync', (req, res) => {
 
       const existing = existingMap.get(w.id);
       if (!existing) {
-        existingMap.set(w.id, w);
+        const normalized = { ...w, userId: user.id };
+        existingMap.set(w.id, normalized);
+        workoutsToPush.push(normalized);
         addedCount++;
       } else {
         const currSets = existing.totalSets || (existing.exercises ? existing.exercises.reduce((acc, e) => acc + (Array.isArray(e.sets) ? e.sets.length : (typeof e.sets === 'number' ? e.sets : 0)), 0) : 0);
         const inSets = w.totalSets || (w.exercises ? w.exercises.reduce((acc, e) => acc + (Array.isArray(e.sets) ? e.sets.length : (typeof e.sets === 'number' ? e.sets : 0)), 0) : 0);
-        if (inSets >= currSets || w.completedAt) {
-          existingMap.set(w.id, { ...existing, ...w, userId: user.id });
+        if (inSets > currSets || (!existing.completedAt && Boolean(w.completedAt))) {
+          const mergedW = { ...existing, ...w, userId: user.id };
+          existingMap.set(w.id, mergedW);
+          workoutsToPush.push(mergedW);
         }
       }
     }
@@ -2020,12 +2116,17 @@ app.post('/api/data/sync', (req, res) => {
 
   // Merge Workouts
   if (Array.isArray(workouts)) {
+    if (!Array.isArray(user.deletedWorkoutIds)) user.deletedWorkoutIds = [];
+    const delSet = new Set(user.deletedWorkoutIds);
     const existingMap = new Map<string, Workout>();
     for (const w of user.workouts || []) {
-      if (w?.id) existingMap.set(w.id, w);
+      if (w?.id && isGenuineWorkout(w) && !delSet.has(w.id) && (user.id === 'usr_guest_demo' || !isShowcaseOrSeedWorkout(w))) {
+        existingMap.set(w.id, w);
+      }
     }
     for (const w of workouts) {
-      if (w?.id && !existingMap.has(w.id)) {
+      if (w?.id && !existingMap.has(w.id) && isGenuineWorkout(w) && !delSet.has(w.id)) {
+        if (user.id !== 'usr_guest_demo' && isShowcaseOrSeedWorkout(w)) continue;
         if (w.userId && w.userId !== user.id) continue;
         existingMap.set(w.id, { ...w, userId: user.id });
       }
@@ -2735,13 +2836,30 @@ app.post('/api/ai/workout', async (req, res) => {
 
     const targetMinutes = durationMinutes || 50;
     const targetFocus = focus || radar.suggestedFocusToday.title;
+    const learnedPlans = extractLearnedWorkoutPlans(user.workouts);
+    const previousPlanNames = learnedPlans.map(p => p.name).slice(0, 12);
+
+    const applyPriorityName = (plan: AIWorkoutPlan): AIWorkoutPlan => {
+      const smartName = suggestWorkoutName(plan.exercises || [], user.workouts, EXERCISES_MAP);
+      const rawName = (plan.name || '').trim();
+      const matchesPrevious = learnedPlans.some(
+        p => p.name.toLowerCase() === rawName.toLowerCase()
+      );
+      const looksVerbose =
+        !rawName ||
+        isGenericWorkoutName(rawName) ||
+        rawName.split(/\s+/).length > 3 ||
+        /power|loading|priming|hypertrophy|blast|destroyer|session|protocol|routine/i.test(rawName);
+      const finalName = matchesPrevious ? rawName : (looksVerbose ? smartName : rawName);
+      return { ...plan, name: finalName, targetFocus: finalName };
+    };
 
     const ai = getGeminiClient();
 
     if (!ai) {
       // Deterministic evidence-based workout generator fallback
       const plan = buildAlgorithmicWorkout(targetFocus, targetMinutes, equipment, radar);
-      res.json(plan);
+      res.json(applyPriorityName(plan));
       return;
     }
 
@@ -2754,6 +2872,15 @@ app.post('/api/ai/workout', async (req, res) => {
         equipment: e.equipment
       }));
 
+      const namingInstruction = previousPlanNames.length > 0
+        ? `NAMING PRIORITY (CRITICAL):
+1. First priority: match the exercises done to one of the user's previous workout names and reuse that EXACT name: ${JSON.stringify(previousPlanNames)}.
+2. Second priority: if none of the previous names fit, stick to a short split name matching the workout plan style (e.g., Push, Pull, Upper, Lower, Legs, Upper anterior, Upper posterior, Arms, Chest & Back, Core).
+3. Never invent long or dramatic titles (no "Heavy Upper Chest Power", "Hypertrophy Protocol", etc.).`
+        : `NAMING PRIORITY (CRITICAL):
+1. Stick to a short, clean workout plan name based on the exercises done (e.g., Push, Pull, Upper, Lower, Legs, Upper anterior, Upper posterior, Arms, Chest & Back, Core).
+2. Never invent long or dramatic titles.`;
+
       const prompt = `Create a structured workout plan for:
 - Target Focus: ${targetFocus}
 - Duration: ${targetMinutes} minutes
@@ -2761,6 +2888,8 @@ app.post('/api/ai/workout', async (req, res) => {
 - Intensity/RIR: 1-2 RIR target
 - Current Recovered Groups: ${radar.recoveredMuscles.map((m: any) => m.name).join(', ') || 'All balanced'}
 - Fatigued Groups to Protect: ${radar.highExposureMuscles.map((m: any) => m.name).join(', ') || 'None'}
+
+${namingInstruction}
 
 Available Exercise Catalog:
 ${JSON.stringify(availableExercisesList)}
@@ -2800,7 +2929,7 @@ Return ONLY valid JSON adhering strictly to this schema:
 
       const parsed: AIWorkoutPlan = JSON.parse(rawText);
       if (parsed && Array.isArray(parsed.exercises) && parsed.exercises.length > 0) {
-        res.json(parsed);
+        res.json(applyPriorityName(parsed));
         return;
       }
     } catch (aiErr) {
@@ -2809,7 +2938,7 @@ Return ONLY valid JSON adhering strictly to this schema:
 
     // Safe fallback if Gemini fails or returns incomplete structure
     const fallbackPlan = buildAlgorithmicWorkout(targetFocus, targetMinutes, equipment, radar);
-    res.json(fallbackPlan);
+    res.json(applyPriorityName(fallbackPlan));
   } catch (err: any) {
     console.error('AI workout generation error:', err);
     res.status(500).json({ error: 'Workout generation failed', message: err.message });

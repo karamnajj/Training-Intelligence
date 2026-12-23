@@ -1,6 +1,13 @@
 import React from 'react';
 import { MuscleId, MuscleExposureData } from '../../types';
-import { MUSCLE_CATALOG, FRESHNESS_COLORS, getMuscleBroName, isArmMuscle, formatTimeSinceTraining } from '../../lib/muscleMath';
+import {
+  MUSCLE_CATALOG,
+  FRESHNESS_COLORS,
+  getMuscleBroName,
+  isArmMuscle,
+  formatTimeSinceTraining,
+  getRecoveryPercentage
+} from '../../lib/muscleMath';
 import { X, Calendar, Activity, Zap, ShieldAlert, Award, ArrowRight, Clock } from 'lucide-react';
 
 interface MuscleDetailModalProps {
@@ -20,27 +27,41 @@ export const MuscleDetailModal: React.FC<MuscleDetailModalProps> = ({
 
   const info = MUSCLE_CATALOG[muscleId];
   const colorScheme = FRESHNESS_COLORS[muscleData.freshnessStatus];
+  const recoveryPct = getRecoveryPercentage(muscleData);
   const isArm = isArmMuscle(muscleId);
   const broName = getMuscleBroName(info.name);
 
+  // Close on Escape key press
+  React.useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-200">
+    <div
+      className="fixed inset-0 z-[80] flex items-center justify-center p-3 sm:p-4 pt-[max(env(safe-area-inset-top),4.5rem)] pb-[max(env(safe-area-inset-bottom),2rem)] bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-200 overflow-y-auto"
+      onClick={onClose}
+    >
       <div
-        className="relative w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden"
+        className="relative w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden my-auto flex flex-col max-h-[min(88vh,calc(100dvh-5.5rem))]"
         role="dialog"
         aria-modal="true"
         aria-labelledby="muscle-title"
+        onClick={e => e.stopPropagation()}
       >
         {/* Header with color indicator */}
-        <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex items-start justify-between">
+        <div className="sticky top-0 z-10 px-5 py-4 sm:p-6 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-100 dark:border-slate-800 flex items-start justify-between gap-3 shrink-0">
           <div>
             <div className="flex items-center gap-2.5 mb-1.5 flex-wrap">
               <span
-                className="w-3.5 h-3.5 rounded-full ring-2 ring-offset-2 ring-slate-100 dark:ring-slate-800"
+                className="w-3.5 h-3.5 rounded-full ring-2 ring-offset-2 ring-slate-100 dark:ring-slate-800 shrink-0"
                 style={{ backgroundColor: colorScheme.fill }}
               />
-              <span className={`text-xs font-semibold px-2.5 py-0.5 rounded-full border ${colorScheme.badgeClass}`}>
-                {colorScheme.label}
+              <span className={`text-xs font-bold px-2.5 py-0.5 rounded-full border ${colorScheme.badgeClass}`}>
+                {recoveryPct}% • {colorScheme.label}
               </span>
               {isArm && muscleData.isIndirectOnly && (
                 <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
@@ -58,8 +79,9 @@ export const MuscleDetailModal: React.FC<MuscleDetailModalProps> = ({
           <button
             id="close-muscle-modal-btn"
             onClick={onClose}
-            className="p-2 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            className="w-10 h-10 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 active:scale-95 transition-all shadow-xs shrink-0 cursor-pointer"
             aria-label="Close muscle details"
+            title="Close"
           >
             <X className="w-5 h-5" />
           </button>
@@ -163,10 +185,19 @@ export const MuscleDetailModal: React.FC<MuscleDetailModalProps> = ({
         </div>
 
         {/* Footer actions */}
-        <div className="p-4 bg-slate-50 dark:bg-slate-800/60 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
-          <span className="text-xs text-slate-600 dark:text-slate-300">
-            30-Day Effective Sets: <strong>{muscleData.effectiveSets30d}</strong>
-          </span>
+        <div className="p-3.5 sm:p-4 bg-slate-50 dark:bg-slate-800/80 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+          <div className="flex items-center gap-3">
+            <button
+              id="close-muscle-modal-bottom-btn"
+              onClick={onClose}
+              className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 bg-slate-100 dark:bg-slate-800 transition-colors cursor-pointer"
+            >
+              Close
+            </button>
+            <span className="text-xs text-slate-600 dark:text-slate-300 hidden sm:inline">
+              30-Day Effective Sets: <strong>{muscleData.effectiveSets30d}</strong>
+            </span>
+          </div>
           {onSelectForWorkout && (
             <button
               id="plan-workout-with-muscle-btn"
@@ -174,7 +205,7 @@ export const MuscleDetailModal: React.FC<MuscleDetailModalProps> = ({
                 onSelectForWorkout(muscleId);
                 onClose();
               }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 shadow-sm transition-all"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 shadow-sm transition-all cursor-pointer active:scale-95"
             >
               Train {broName} Today <ArrowRight className="w-3.5 h-3.5" />
             </button>
