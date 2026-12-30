@@ -51,6 +51,13 @@ describe('planBackupImport', () => {
     expect(plan.stats.updated).toBe(1);
   });
 
+  it('keeps a dated cloud copy over an undated old one, however many sets that has', () => {
+    const cloud = { ...freshAccount(), workouts: [workout('w_1', 3, { updatedAt: '2026-12-10T00:00:00Z' })] };
+    const undated = workout('w_1', 5);
+    delete (undated as any).updatedAt;
+    expect(planBackupImport(oldExport([undated]), cloud).workoutsToWrite).toEqual([]);
+  });
+
   it('falls back to completed-set count when there are no timestamps', () => {
     const cloud = { ...freshAccount(), workouts: [workout('w_1', 2)] };
     expect(planBackupImport(oldExport([workout('w_1', 4)]), cloud).stats.updated).toBe(1);

@@ -403,6 +403,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             setEditingWorkout(null);
           }}
           onDeleteWorkout={onDeleteWorkout}
+          previousWorkouts={workouts}
           onClose={() => setEditingWorkout(null)}
         />
       )}

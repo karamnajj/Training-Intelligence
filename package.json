@@ -16,7 +16,7 @@
     "cap:open:android": "npx cap open android",
     "cap:open:ios": "npx cap open ios",
     "test": "vitest run",
-    "deploy:rules": "npx firebase-tools deploy --only firestore:rules",
+    "deploy:rules": "node scripts/deploy-rules.mjs",
     "test:rules": "RULES_TESTS=1 firebase emulators:exec --only firestore --project demo-training-intel \"vitest run tests/rules\""
   },
   "engines": {

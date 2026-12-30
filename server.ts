@@ -10,18 +10,18 @@ import {
   Workout,
   UserProfile,
   PersonalRecord,
-  MuscleId,
   AIWorkoutPlan
 } from './src/types';
-import { EXERCISE_DATABASE, EXERCISES_MAP, isBodyweightExercise } from './src/lib/exerciseDatabase';
+import { EXERCISE_DATABASE, EXERCISES_MAP, canonicalExerciseId } from './src/lib/exerciseDatabase';
 import { DEFAULT_USER_PROFILE } from './src/lib/seedData';
+import { buildTrainingRadar } from './src/lib/muscleMath';
 import {
-  calculateMuscleExposures,
-  buildTrainingRadar,
-  calculateEstimated1RM,
-  MUSCLE_CATALOG,
-  ALL_MUSCLE_IDS
-} from './src/lib/muscleMath';
+  extractLearnedWorkoutPlans,
+  isGenericWorkoutName,
+  suggestWorkoutName
+} from './src/lib/workoutRecommendation';
+import { applyFirebaseTarget, resolveServerFirebaseTarget } from './firebaseTarget';
+import { exportFromLegacyServers, resolveExcludedHashes, resolveLegacyServers, verifyOnLegacyServers } from './legacyServers';
 
 /**
  * Training Intelligence server.
@@ -35,6 +35,19 @@ import {
 
 const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
+
+// Which Firebase project this server and the page it serves use. Throws on a bad setting.
+const firebaseTarget = resolveServerFirebaseTarget(process.env);
+if (firebaseTarget.name === 'emulator' && !process.env.FIREBASE_AUTH_EMULATOR_HOST) {
+  process.env.FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:9099';
+}
+const firebaseStatus = {
+  target: firebaseTarget.name,
+  projectId: firebaseTarget.config.projectId,
+  firestoreDatabaseId: firebaseTarget.config.firestoreDatabaseId
+};
+const legacyServers = resolveLegacyServers(process.env, firebaseTarget.name);
+const legacyExcluded = resolveExcludedHashes(process.env, legacyServers);
 
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
@@ -300,19 +313,10 @@ async function generateGeminiContentWithFallback(
 // AUTHENTICATION: verify Firebase ID tokens
 // ----------------------------------------------------
 
-function resolveFirebaseProjectId(): string {
-  if (process.env.FIREBASE_PROJECT_ID) return process.env.FIREBASE_PROJECT_ID;
-  if (process.env.VITE_FIREBASE_PROJECT_ID) return process.env.VITE_FIREBASE_PROJECT_ID;
-  try {
-    const cfg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'firebase-applet-config.json'), 'utf-8'));
-    if (cfg.projectId) return cfg.projectId;
-  } catch {}
-  throw new Error('Firebase project ID not configured (set FIREBASE_PROJECT_ID).');
-}
-
 // Verifying ID tokens only needs the project ID (Google's public keys are fetched and cached).
+// It is the project named in the page, so a page left open from another project gets a 401.
 if (getAdminApps().length === 0) {
-  initializeAdminApp({ projectId: resolveFirebaseProjectId() });
+  initializeAdminApp({ projectId: firebaseTarget.config.projectId });
 }
 
 interface VerifiedCaller {
@@ -481,80 +485,34 @@ async function authorizeAIRequest(req: express.Request, res: express.Response): 
 }
 
 // ----------------------------------------------------
-// LEGACY DATA BRIDGE
-// Moves each athlete's data from the old AI Studio server (accounts + JSON file) into
-// Firebase the first time they sign in to this version. Nothing is written to the old
-// server except a normal sign-in; the app merges the data without overwriting anything.
+// LEGACY DATA BRIDGE (see legacyServers.ts)
+// Moves each athlete's data from the old servers (accounts + JSON file) into Firebase the
+// first time they sign in to this version. The app merges it without overwriting anything.
 // ----------------------------------------------------
 
-const LEGACY_SERVER_URL = (process.env.LEGACY_SERVER_URL ?? 'https://training-intelligence.ai.studio').replace(/\/+$/, '');
 const LEGACY_GUEST_EMAIL = 'guest@trainingintel.demo';
 
-class LegacyUnavailableError extends Error {}
-
-async function legacyRequest(pathname: string, init: { method?: string; token?: string; body?: unknown } = {}): Promise<{ status: number; data: any }> {
-  if (!LEGACY_SERVER_URL) throw new LegacyUnavailableError('Legacy server not configured');
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20_000);
-  try {
-    const res = await fetch(`${LEGACY_SERVER_URL}${pathname}`, {
-      method: init.method || 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(init.token ? { Authorization: `Bearer ${init.token}` } : {})
-      },
-      body: init.body === undefined ? undefined : JSON.stringify(init.body),
-      signal: controller.signal
-    });
-    const text = await res.text();
-    let data: any = null;
-    try {
-      data = text ? JSON.parse(text) : null;
-    } catch {
-      // HTML instead of JSON: the old server is down, asleep or replaced
-      throw new LegacyUnavailableError(`Legacy server returned non-JSON (HTTP ${res.status})`);
-    }
-    if (res.status >= 500) throw new LegacyUnavailableError(`Legacy server error ${res.status}`);
-    return { status: res.status, data };
-  } catch (err: any) {
-    if (err instanceof LegacyUnavailableError) throw err;
-    throw new LegacyUnavailableError(err?.name === 'AbortError' ? 'Legacy server timed out' : String(err?.message || err));
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function legacyPasswordLogin(email: string, password: string): Promise<string | null> {
-  const { status, data } = await legacyRequest('/api/auth/login', { method: 'POST', body: { email, password } });
-  return status === 200 && data?.token ? String(data.token) : null;
-}
-
-async function legacyDownload(token: string) {
-  const exp = await legacyRequest('/api/data/export', { token });
-  if (exp.status !== 200 || !exp.data || !Array.isArray(exp.data.workouts)) {
-    throw new LegacyUnavailableError(`Legacy export failed (HTTP ${exp.status})`);
-  }
-  const chat = await legacyRequest('/api/ai/chat-history', { token }).catch(() => null);
-  legacyRequest('/api/auth/logout', { method: 'POST', token }).catch(() => {});
-  return { archive: exp.data, chatHistory: Array.isArray(chat?.data?.history) ? chat!.data.history : [] };
-}
-
 // Password checks go through here, so cap attempts per IP to stop guessing.
+const LEGACY_WINDOW_MS = 15 * 60_000;
 const legacyAttempts = new Map<string, { start: number; count: number }>();
 function legacyAttemptAllowed(key: string): boolean {
   const now = Date.now();
   const a = legacyAttempts.get(key);
-  if (!a || now - a.start > 15 * 60_000) {
+  if (!a || now - a.start > LEGACY_WINDOW_MS) {
     legacyAttempts.set(key, { start: now, count: 1 });
     return true;
   }
   a.count++;
   return a.count <= 10;
 }
+setInterval(() => {
+  const cutoff = Date.now() - LEGACY_WINDOW_MS;
+  for (const [key, a] of legacyAttempts) if (a.start < cutoff) legacyAttempts.delete(key);
+}, LEGACY_WINDOW_MS).unref();
 
-/** Does this email + password match an account on the old server? (used before creating the Firebase account) */
+/** Does this email + password match an account on an old server? (used before creating the Firebase account) */
 app.post('/api/legacy/verify', async (req, res) => {
-  if (!LEGACY_SERVER_URL) {
+  if (legacyServers.length === 0) {
     res.json({ valid: false, disabled: true });
     return;
   }
@@ -568,22 +526,22 @@ app.post('/api/legacy/verify', async (req, res) => {
     res.status(429).json({ error: 'Too many sign-in attempts. Please wait 15 minutes and try again.' });
     return;
   }
-  try {
-    res.json({ valid: Boolean(await legacyPasswordLogin(email, password)) });
-  } catch (err: any) {
-    console.warn('[Legacy] verify unavailable:', err?.message);
+  const answer = await verifyOnLegacyServers(legacyServers, email, password, legacyExcluded);
+  if (answer === 'unavailable') {
     res.status(503).json({ error: 'Could not reach the previous version of the app to check your account. Please try again in a minute.' });
+    return;
   }
+  res.json({ valid: answer === 'valid' });
 });
 
 /**
- * Returns the signed-in athlete's data from the old server.
+ * Returns the signed-in athlete's data from each old server.
  * Identity: Google accounts by their verified Google identity; email/password accounts
  * only with the old password (so nobody can claim someone else's data by email alone).
  */
 app.post('/api/legacy/export', async (req, res) => {
-  if (!LEGACY_SERVER_URL) {
-    res.json({ found: false, disabled: true });
+  if (legacyServers.length === 0) {
+    res.json({ found: false, disabled: true, sources: [] });
     return;
   }
   const caller = await verifyCaller(req);
@@ -592,40 +550,35 @@ app.post('/api/legacy/export', async (req, res) => {
     return;
   }
   if (!caller.email || caller.email === LEGACY_GUEST_EMAIL) {
-    res.json({ found: false });
+    res.json({ found: false, sources: [] });
     return;
   }
-  try {
-    let token: string | null = null;
-    if (caller.provider === 'google.com' && caller.emailVerified) {
-      const { status, data } = await legacyRequest('/api/auth/google', {
-        method: 'POST',
-        body: { uid: caller.uid, email: caller.email, displayName: caller.name }
-      });
-      token = status === 200 && data?.token ? String(data.token) : null;
-    } else {
-      const password = String(req.body?.password || '').trim();
-      if (!password) {
-        res.json({ found: false, needsPassword: true });
-        return;
-      }
-      if (!legacyAttemptAllowed(`uid:${caller.uid}`)) {
-        res.status(429).json({ error: 'Too many attempts. Please wait 15 minutes.' });
-        return;
-      }
-      token = await legacyPasswordLogin(caller.email, password);
-    }
-    if (!token) {
-      res.json({ found: false });
+  const viaGoogle = caller.provider === 'google.com' && caller.emailVerified;
+  const password = String(req.body?.password || '').trim();
+  if (!viaGoogle) {
+    if (!password) {
+      res.json({ found: false, needsPassword: true, sources: [] });
       return;
     }
-    const { archive, chatHistory } = await legacyDownload(token);
-    console.log(`[Legacy] Exported ${archive.workouts.length} workouts for ${caller.uid}`);
-    res.json({ found: true, archive, chatHistory });
-  } catch (err: any) {
-    console.warn('[Legacy] export unavailable:', err?.message);
-    res.status(503).json({ error: 'Could not reach the previous version of the app. Your data there is safe; we will try again next time you sign in.' });
+    if (!legacyAttemptAllowed(`uid:${caller.uid}`)) {
+      res.status(429).json({ error: 'Too many attempts. Please wait 15 minutes.' });
+      return;
+    }
   }
+  const sources = await exportFromLegacyServers(
+    legacyServers,
+    viaGoogle
+      ? { kind: 'google', uid: caller.uid, email: caller.email, displayName: caller.name }
+      : { kind: 'password', email: caller.email, password },
+    legacyExcluded
+  );
+  console.log(`[Legacy] Export for ${caller.uid}: ${sources.map(s => `${s.name} ${s.status}${s.archive ? ` (${s.archive.workouts.length} workouts)` : ''}`).join(', ')}`);
+  const found = sources.some(s => s.status === 'found');
+  if (!found && sources.some(s => s.status === 'unavailable')) {
+    res.status(503).json({ error: 'Could not reach the previous version of the app. Your data there is safe; we will try again next time you sign in.' });
+    return;
+  }
+  res.json({ found, sources });
 });
 
 // ----------------------------------------------------
@@ -638,6 +591,7 @@ app.get('/api/health', (req, res) => {
     healthy: true,
     aiConfigured: Boolean(process.env.GEMINI_API_KEY),
     storage: { engine: 'Firebase Firestore (client-side, offline cache)' },
+    firebase: firebaseStatus,
     timestamp: new Date().toISOString()
   });
 });
@@ -668,7 +622,6 @@ app.post('/api/ai/chat', async (req, res) => {
     }
 
     const radar = buildTrainingRadar(user.workouts, EXERCISES_MAP);
-    const exposures = calculateMuscleExposures(user.workouts, EXERCISES_MAP);
 
     // Calculate athlete biological age from birthday if provided
     let athleteAge: number | null = null;
@@ -721,7 +674,9 @@ app.post('/api/ai/chat', async (req, res) => {
 
     if (lastWorkout && Array.isArray(lastWorkout.exercises)) {
       for (const ex of lastWorkout.exercises) {
-        const histPR = (user.personalRecords || []).find(p => p.exerciseId === ex.exerciseId);
+        const histPR = (user.personalRecords || []).find(
+          p => canonicalExerciseId(p.exerciseId) === canonicalExerciseId(ex.exerciseId)
+        );
         if (histPR && histPR.maxWeightKg >= 20 && histPR.workoutId !== lastWorkout.id) {
           const topWorkingSet = (ex.sets || [])
             .filter((s: any) => s && s.completed && !s.isBodyweight && s.type !== 'warmup')
@@ -743,73 +698,6 @@ app.post('/api/ai/chat', async (req, res) => {
         }
       }
     }
-
-    // Build rich, structured training history context safely
-    const recentWorkoutsSummary = user.workouts.slice(0, 5).map(w => ({
-      name: w.name,
-      date: (() => {
-        try {
-          const d = new Date(w.completedAt || w.startedAt);
-          return isNaN(d.getTime()) ? new Date().toISOString().slice(0, 10) : d.toISOString().slice(0, 10);
-        } catch {
-          return new Date().toISOString().slice(0, 10);
-        }
-      })(),
-      durationMinutes: Math.round((w.durationSeconds || 0) / 60) || 45,
-      totalVolumeKg: w.totalVolumeKg,
-      exercises: (w.exercises || []).map(ex => {
-        const setsArr: any[] = Array.isArray(ex?.sets)
-          ? ex.sets
-          : (ex?.sets && typeof ex.sets === 'object'
-            ? Object.values(ex.sets)
-            : (typeof ex?.sets === 'number'
-              ? Array.from({ length: ex.sets }).map(() => ({ weightKg: (ex as any).suggestedWeightKg || (ex as any).weightKg || 0, reps: (ex as any).repMin || (ex as any).reps || 0 }))
-              : []));
-        return {
-          name: ex.exerciseName || ex.exerciseId,
-          setsCount: setsArr.length,
-          topSet: setsArr.reduce((max, s) => (Number(s?.weightKg) || 0) > (Number(max?.weightKg) || 0) ? s : max, setsArr[0] || { weightKg: 0, reps: 0 })
-        };
-      })
-    }));
-
-    // Build structured domain context without dumping raw database
-    const contextSummary = {
-      athleteName: user.username,
-      athleteBirthday: user.profile?.birthday || 'Not specified',
-      athleteBiologicalAge: athleteAge ? `${athleteAge} years old` : 'Not specified',
-      userGoal: user.profile.primaryGoal,
-      experienceLevel: user.profile.experienceLevel,
-      totalLoggedWorkouts: user.totalWorkouts,
-      weeklyWorkoutsCount: radar.weeklyWorkoutsCount,
-      weeklyVolumeKg: radar.weeklyVolumeKg,
-      pushPullRatio: radar.pushPullRatio,
-      upperLowerRatio: radar.upperLowerRatio,
-      todaySuggestedFocus: radar.suggestedFocusToday,
-      recentPerformanceSignals: {
-        lastWorkoutName: lastWorkout?.name || null,
-        recentPRsAchieved: lastWorkoutPRs,
-        notablyLighterLifts: notablyLighterExercises
-      },
-      highFatigueMuscles: radar.highExposureMuscles.map(m => ({
-        name: m.name,
-        daysAgo: m.daysSinceTraining,
-        sets7d: m.effectiveSets7d
-      })),
-      freshRecoveredMuscles: radar.recoveredMuscles.map(m => ({
-        name: m.name,
-        daysAgo: m.daysSinceTraining,
-        sets7d: m.effectiveSets7d
-      })),
-      neglectedMuscles: radar.neglectedMuscles.map(m => m.name),
-      recentPersonalRecords: user.personalRecords.slice(0, 5).map(p => ({
-        exercise: p.exerciseName,
-        weight: p.maxWeightKg,
-        reps: p.maxReps,
-        estimated1RM: p.estimated1RMKg
-      })),
-      recentCompletedWorkouts: recentWorkoutsSummary
-    };
 
     const getFallbackReply = () => {
       const lower = (message || '').toLowerCase();
@@ -864,6 +752,10 @@ app.post('/api/ai/chat', async (req, res) => {
       return;
     }
 
+    const lighterLifts = notablyLighterExercises
+      .map(e => `${e.exercise} ${e.actualWeightKg}kg vs best ${e.historicalBestKg}kg (${e.percentDrop}% lighter)`)
+      .join('; ');
+
     const systemInstruction = `You are a real, experienced personal strength coach chatting directly with athlete ${user.username}.
 Talk like a knowledgeable human friend or coach texting in real life.
 
@@ -898,6 +790,7 @@ ATHLETE TRAINING CONTEXT:
 - Fatigued / Resting Groups: ${radar.highExposureMuscles.slice(0, 3).map(m => m.name).join(', ') || 'None'}
 - Total Workouts Logged: ${user.totalWorkouts}
 - Last Workout: ${lastWorkout ? `${lastWorkout.name} (${Math.round((lastWorkout.durationSeconds || 0) / 60) || 45} mins)` : 'None yet'}
+- Lifts Lighter Than Usual Last Workout: ${lighterLifts || 'None'}
 
 ${buildHistoryBrief(user)}
 
@@ -1259,19 +1152,36 @@ app.post('/api/ai/workout', async (req, res) => {
   try {
     const user = await authorizeAIRequest(req, res);
     if (!user) return;
-    const { focus, durationMinutes, equipment, intensity } = req.body;
+    const { focus, durationMinutes, equipment } = req.body;
     const radar = buildTrainingRadar(user.workouts, EXERCISES_MAP);
-    const exposures = calculateMuscleExposures(user.workouts, EXERCISES_MAP);
 
     const targetMinutes = durationMinutes || 50;
     const targetFocus = focus || radar.suggestedFocusToday.title;
+    const learnedPlans = extractLearnedWorkoutPlans(user.workouts);
+    const previousPlanNames = learnedPlans.map(p => p.name).slice(0, 12);
+
+    // Reuse the athlete's own workout names, or a short split name, over a dramatic invented one
+    const applyPriorityName = (plan: AIWorkoutPlan): AIWorkoutPlan => {
+      const smartName = suggestWorkoutName(plan.exercises || [], user.workouts, EXERCISES_MAP);
+      const rawName = (plan.name || '').trim();
+      const matchesPrevious = learnedPlans.some(
+        p => p.name.toLowerCase() === rawName.toLowerCase()
+      );
+      const looksVerbose =
+        !rawName ||
+        isGenericWorkoutName(rawName) ||
+        rawName.split(/\s+/).length > 3 ||
+        /power|loading|priming|hypertrophy|blast|destroyer|session|protocol|routine/i.test(rawName);
+      const finalName = matchesPrevious ? rawName : (looksVerbose ? smartName : rawName);
+      return { ...plan, name: finalName, targetFocus: finalName };
+    };
 
     const ai = getGeminiClient();
 
     if (!ai) {
       // Deterministic evidence-based workout generator fallback
       const plan = buildAlgorithmicWorkout(targetFocus, targetMinutes, equipment, radar);
-      res.json(plan);
+      res.json(applyPriorityName(plan));
       return;
     }
 
@@ -1284,6 +1194,15 @@ app.post('/api/ai/workout', async (req, res) => {
         equipment: e.equipment
       }));
 
+      const namingInstruction = previousPlanNames.length > 0
+        ? `NAMING PRIORITY (CRITICAL):
+1. First priority: match the exercises done to one of the user's previous workout names and reuse that EXACT name: ${JSON.stringify(previousPlanNames)}.
+2. Second priority: if none of the previous names fit, stick to a short split name matching the workout plan style (e.g., Push, Pull, Upper, Lower, Legs, Upper anterior, Upper posterior, Arms, Chest & Back, Core).
+3. Never invent long or dramatic titles (no "Heavy Upper Chest Power", "Hypertrophy Protocol", etc.).`
+        : `NAMING PRIORITY (CRITICAL):
+1. Stick to a short, clean workout plan name based on the exercises done (e.g., Push, Pull, Upper, Lower, Legs, Upper anterior, Upper posterior, Arms, Chest & Back, Core).
+2. Never invent long or dramatic titles.`;
+
       const prompt = `Create a structured workout plan for:
 - Target Focus: ${targetFocus}
 - Duration: ${targetMinutes} minutes
@@ -1294,6 +1213,8 @@ app.post('/api/ai/workout', async (req, res) => {
 
 Use the athlete's recent history to pick sensible working weights and progressions and to avoid repeating the exact same session:
 ${buildHistoryBrief(user, 12)}
+
+${namingInstruction}
 
 Available Exercise Catalog:
 ${JSON.stringify(availableExercisesList)}
@@ -1332,7 +1253,7 @@ Return ONLY valid JSON adhering strictly to this schema:
 
       const parsed: AIWorkoutPlan = JSON.parse(rawText);
       if (parsed && Array.isArray(parsed.exercises) && parsed.exercises.length > 0) {
-        res.json(parsed);
+        res.json(applyPriorityName(parsed));
         return;
       }
     } catch (aiErr) {
@@ -1341,7 +1262,7 @@ Return ONLY valid JSON adhering strictly to this schema:
 
     // Safe fallback if Gemini fails or returns incomplete structure
     const fallbackPlan = buildAlgorithmicWorkout(targetFocus, targetMinutes, equipment, radar);
-    res.json(fallbackPlan);
+    res.json(applyPriorityName(fallbackPlan));
   } catch (err: any) {
     console.error('AI workout generation error:', err);
     res.status(500).json({ error: 'Workout generation failed', message: err.message });
@@ -1366,15 +1287,45 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    // The page always names the project this server runs on, whatever it was built with.
+    const page = applyFirebaseTarget(fs.readFileSync(path.join(distPath, 'index.html'), 'utf-8'), firebaseTarget);
+    const sendPage = (res: express.Response) => {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.type('html').send(page);
+    };
+
+    // dist/ is public: never serve server code or stored user data from it
+    app.use((req, res, next) => {
+      let p: string;
+      try {
+        // Decode first so encoded paths such as /%64ata/ cannot slip past
+        p = path.posix.normalize(decodeURIComponent(req.path)).toLowerCase();
+      } catch {
+        res.status(400).end();
+        return;
+      }
+      if (p === '/data' || p.startsWith('/data/') || p.startsWith('/server.cjs')) {
+        res.status(404).end();
+        return;
+      }
+      if (p === '/index.html') {
+        sendPage(res); // the copy on disk names the project it was built with
+        return;
+      }
+      next();
     });
+    app.use(express.static(distPath, { index: false }));
+    app.get('*', (req, res) => sendPage(res));
   }
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Training Intelligence server running on http://0.0.0.0:${PORT}`);
+    console.log(`[Firebase] target=${firebaseStatus.target} project=${firebaseStatus.projectId} database=${firebaseStatus.firestoreDatabaseId}`);
+    console.log(`[Legacy] old servers: ${legacyServers.map(s => s.name).join(', ') || 'off'}`);
   });
 }
 
-startServer();
+startServer().catch(err => {
+  console.error('Server could not start:', err?.message || err);
+  process.exit(1);
+});

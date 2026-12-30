@@ -20,13 +20,15 @@ interface EditWorkoutModalProps {
   onSave: (updatedWorkout: Workout) => void;
   onClose: () => void;
   onDeleteWorkout?: (id: string) => void;
+  previousWorkouts?: Workout[];
 }
 
 export const EditWorkoutModal: React.FC<EditWorkoutModalProps> = ({
   workout,
   onSave,
   onClose,
-  onDeleteWorkout
+  onDeleteWorkout,
+  previousWorkouts
 }) => {
   // Convert startedAt to local YYYY-MM-DDTHH:mm string for datetime-local input
   const getInitialDateTimeLocal = (isoString?: string) => {
@@ -53,7 +55,7 @@ export const EditWorkoutModal: React.FC<EditWorkoutModalProps> = ({
     return workout.exercises.map((ex: any, exIdx: number) => {
       let setsArr: any[] = [];
       if (Array.isArray(ex.sets)) {
-        setsArr = ex.sets;
+        setsArr = [...ex.sets]; // edits stay in this window until saved
       } else if (ex.sets && typeof ex.sets === 'object') {
         setsArr = Object.values(ex.sets);
       } else if (typeof ex.sets === 'number') {
@@ -712,6 +714,8 @@ export const EditWorkoutModal: React.FC<EditWorkoutModalProps> = ({
         <ExerciseSelectorModal
           onSelect={handleAddExercise}
           onClose={() => setShowExerciseSelector(false)}
+          previousWorkouts={previousWorkouts}
+          currentWorkoutId={workout.id}
         />
       )}
     </div>

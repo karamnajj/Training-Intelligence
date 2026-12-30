@@ -1,16 +1,31 @@
+# The new version runs as its own service. The old site (main) keeps its own service and is
+# not described here: redeploying it would erase the data it still holds.
 services:
   - type: web
-    name: training-intelligence
+    name: training-intelligence-app
     runtime: node
     plan: free
+    branch: team/release
+    # Deploys only when the owner presses the button. autoDeploy is the older spelling.
+    autoDeployTrigger: "off"
+    autoDeploy: false
     buildCommand: npm install && npm run build
     startCommand: npm start
+    healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
         value: production
       - key: GEMINI_API_KEY
         sync: false
-      - key: FIREBASE_PROJECT_ID
-        value: booming-framework-1gxqk
-      # The Firebase web config is bundled from firebase-applet-config.json.
-      # LEGACY_SERVER_URL defaults to the old AI Studio app; set it to "" once everyone has moved.
+      # The new Firebase project's web config, one line of JSON. Paste it in the dashboard.
+      # The site refuses to start without it. Check /api/health after every deploy.
+      - key: APP_FIREBASE_CONFIG
+        sync: false
+      # Old servers to bring people's data from at sign-in: name=url,name=url
+      # Empty means off. Set it in the dashboard before people switch over.
+      - key: LEGACY_SERVER_URLS
+        sync: false
+      # Sign-in values the transfer leaves out: SHA-256 hashes, separated by commas. The owner
+      # has the list. The site refuses to start without it while LEGACY_SERVER_URLS is set.
+      - key: LEGACY_EXCLUDED_HASHES
+        sync: false

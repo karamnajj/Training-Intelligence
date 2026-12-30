@@ -1,10 +1,11 @@
 import React from 'react';
-import { THEME_PALETTES, ThemePaletteId, applyThemePalette } from '../../lib/theme';
+import { THEME_PALETTES, ThemePaletteId } from '../../lib/theme';
 import { nativeHaptics } from '../../lib/nativeBridge';
 import { X, Check, Palette, Sparkles } from 'lucide-react';
 
 interface ThemePaletteModalProps {
   currentPalette: ThemePaletteId;
+  /** Saves the palette, then applies it. */
   onSelectPalette: (id: ThemePaletteId) => void;
   onClose: () => void;
 }
@@ -15,7 +16,6 @@ export const ThemePaletteModal: React.FC<ThemePaletteModalProps> = ({
   onClose
 }) => {
   const handleSelect = (id: ThemePaletteId) => {
-    applyThemePalette(id);
     onSelectPalette(id);
     nativeHaptics.selection();
   };

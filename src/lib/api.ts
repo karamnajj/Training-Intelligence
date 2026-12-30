@@ -17,7 +17,8 @@ import {
   MuscleId,
   AuthResponse,
   AuthUser,
-  AIMessage
+  AIMessage,
+  TrainingDataArchive
 } from '../types';
 import {
   createUserWithEmailAndPassword,
@@ -35,12 +36,15 @@ import {
   WORKOUT_TEMPLATES,
   getGuestShowcaseWorkouts
 } from './seedData';
-import { storageVault, isGenuineWorkout } from './storageVault';
+import { storageVault, isDemoWorkoutId, isGenuineWorkout } from './storageVault';
 import { auth, db, signInWithGoogle, signOutFromFirebase } from './firebase';
 import * as cloud from './cloudStore';
 import { computePersonalRecords, sortWorkoutsNewestFirst } from './personalRecords';
 import { formatAthleteName } from './nameUtils';
 import { planBackupImport, describeImport } from './backupImport';
+import { deserializeWorkout, serializeWorkout, withReadableDates } from './serialize';
+
+export { firebaseTargetName } from './firebase';
 
 const configuredApiBase = import.meta.env.VITE_API_BASE_URL?.trim();
 const BASE_URL = (configuredApiBase || (Capacitor.isNativePlatform()
@@ -91,6 +95,7 @@ function setGuestMode(on: boolean) {
     if (on) localStorage.setItem(GUEST_FLAG_KEY, '1');
     else localStorage.removeItem(GUEST_FLAG_KEY);
   } catch {}
+  emitSyncState();
 }
 
 export function toAuthUser(u: FirebaseUser, fallbackName?: string): AuthUser {
@@ -181,16 +186,86 @@ const guest = {
 type SyncErrorListener = (message: string) => void;
 const syncErrorListeners = new Set<SyncErrorListener>();
 
+/** What the cloud button shows. 'saved' is only ever claimed once the cloud has confirmed. */
+export type SyncState = 'saved' | 'saving' | 'offline' | 'failed' | 'guest';
+
+const sync = {
+  inFlight: 0,
+  /** every write queued before launch has been answered by the cloud */
+  confirmed: false,
+  failed: false,
+  /** counts refused writes, so a sync can tell whether one happened while it ran */
+  failures: 0,
+  /** changes on sign-in / sign-out, so late answers for another person are ignored */
+  epoch: 0,
+  last: null as SyncState | null,
+  listeners: new Set<(s: SyncState) => void>()
+};
+
+function isOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+function currentSyncState(): SyncState {
+  if (isGuestMode()) return 'guest';
+  if (sync.failed) return 'failed';
+  if (isOffline()) return 'offline';
+  const u = realUser();
+  if (!u || sync.inFlight > 0 || !sync.confirmed || pendingFor(u.uid).length > 0) return 'saving';
+  return 'saved';
+}
+
+function emitSyncState(): void {
+  const state = currentSyncState();
+  if (state === sync.last) return;
+  sync.last = state;
+  sync.listeners.forEach(l => l(state));
+}
+
+function markSyncFailed(): void {
+  sync.failed = true;
+  sync.failures++;
+}
+
+/** Counts a write as in flight until the cloud answers. */
+function track<T>(p: Promise<T>): Promise<T> {
+  const epoch = sync.epoch;
+  sync.inFlight++;
+  emitSyncState();
+  return p.finally(() => {
+    if (epoch !== sync.epoch) return;
+    sync.inFlight--;
+    emitSyncState();
+  });
+}
+
+function resetSyncState(): void {
+  sync.epoch++;
+  confirmedInCloud.clear();
+  sync.inFlight = 0;
+  sync.confirmed = false;
+  sync.failed = false;
+  emitSyncState();
+}
+
+function reportSaveError(err: any, what: string): void {
+  console.error(`[Sync] ${what} failed:`, err);
+  const msg = err?.code === 'permission-denied'
+    ? `Couldn't save ${what}: the cloud refused the change. Please sign out and back in.`
+    : isOffline()
+      ? `${what} is saved on this device and will upload when you're back online.`
+      : `Couldn't save ${what}: ${err?.message || 'unknown error'}`;
+  syncErrorListeners.forEach(l => l(msg));
+}
+
 function background(p: Promise<unknown>, what: string): void {
-  p.catch(err => {
-    console.error(`[Sync] ${what} failed:`, err);
-    const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
-    const msg = err?.code === 'permission-denied'
-      ? `Couldn't save ${what}: the cloud refused the change. Please sign out and back in.`
-      : offline
-        ? `${what} is saved on this device and will upload when you're back online.`
-        : `Couldn't save ${what}: ${err?.message || 'unknown error'}`;
-    syncErrorListeners.forEach(l => l(msg));
+  const epoch = sync.epoch;
+  track(p).catch(err => {
+    if (epoch === sync.epoch) {
+      markSyncFailed();
+      emitSyncState();
+    }
+    reportSaveError(err, what);
   });
 }
 
@@ -198,7 +273,13 @@ function background(p: Promise<unknown>, what: string): void {
 // rejected or interrupted save can always be retried and never silently lost.
 const PENDING_KEY = 'training_intel_pending_workouts_v2';
 
-function readPending(): Record<string, Workout> {
+/**
+ * pendingSavedAt: when this device saved it. cloudConfirmed: the cloud already had this workout.
+ * Entries from an older version have neither, and count as never confirmed.
+ */
+type PendingWorkout = Workout & { pendingSavedAt?: string; cloudConfirmed?: boolean };
+
+function readPending(): Record<string, PendingWorkout> {
   try {
     return JSON.parse(localStorage.getItem(PENDING_KEY) || '{}') || {};
   } catch {
@@ -206,32 +287,207 @@ function readPending(): Record<string, Workout> {
   }
 }
 
-function writePending(map: Record<string, Workout>) {
+function writePending(map: Record<string, PendingWorkout>) {
   try {
     if (Object.keys(map).length === 0) localStorage.removeItem(PENDING_KEY);
     else localStorage.setItem(PENDING_KEY, JSON.stringify(map));
-  } catch {}
+  } catch (err) {
+    console.warn('[Sync] Could not keep a retry copy on this device:', err);
+  }
+}
+
+function pendingFor(uid: string): Array<[string, PendingWorkout]> {
+  return Object.entries(readPending()).filter(([key]) => key.startsWith(`${uid}:`));
+}
+
+/**
+ * A cloud list together with this person's workouts still waiting on this device; the newer copy
+ * of each wins. complete: the list came from the server, so a workout the cloud once had and that
+ * is missing from it was deleted on another device.
+ */
+function withPending(uid: string, inCloud: Workout[], complete: boolean): Workout[] {
+  type Dated = Workout & { updatedAt?: string };
+  const at = (date?: string) => new Date(date || 0).getTime() || 0;
+  const byId = new Map(inCloud.map(w => [cloud.toSafeId(w.id), w as Dated]));
+  for (const [, { pendingSavedAt, cloudConfirmed, ...entry }] of pendingFor(uid)) {
+    const id = cloud.toSafeId(entry.id);
+    const other = byId.get(id);
+    if (!other && complete && cloudConfirmed) continue;
+    const updatedAt = pendingSavedAt || (entry as Dated).updatedAt;
+    if (other && at(updatedAt) <= at(other.updatedAt)) continue;
+    // The same shape it will have once uploaded.
+    const w = deserializeWorkout(id, { ...serializeWorkout(uid, entry), updatedAt });
+    if (w && !isDemoWorkoutId(w.id)) byId.set(id, w);
+  }
+  return Array.from(byId.values());
+}
+
+/** Told when a waiting workout is given up, which the cloud's own listing may never mention. */
+const pendingDroppedListeners = new Set<() => void>();
+
+/** Removes an entry, unless a newer save of the same workout has replaced it meanwhile. */
+function settlePending(key: string, savedAt: string | undefined): void {
+  const pending = readPending();
+  if (!pending[key] || pending[key].pendingSavedAt !== savedAt) return;
+  delete pending[key];
+  writePending(pending);
+}
+
+/** Forgets retry copies of deleted workouts, so a retry can never bring one back. */
+function forgetPending(uid: string, workoutId?: string): void {
+  const pending = readPending();
+  for (const [key, w] of pendingFor(uid)) {
+    if (workoutId === undefined || cloud.toSafeId(w.id) === cloud.toSafeId(workoutId)) delete pending[key];
+  }
+  if (workoutId === undefined) confirmedInCloud.clear();
+  else confirmedInCloud.delete(confirmedKey(uid, workoutId));
+  writePending(pending);
+  emitSyncState();
+  pendingDroppedListeners.forEach(l => l());
+}
+
+// Workouts the cloud is known to have had. One of these missing from the cloud was deleted on
+// another device; any other missing workout has simply not been uploaded yet.
+const confirmedInCloud = new Set<string>();
+const confirmedKey = (uid: string, id: string) => `${uid}:${cloud.toSafeId(id)}`;
+
+function noteConfirmed(uid: string, ids: string[]): void {
+  ids.forEach(id => confirmedInCloud.add(confirmedKey(uid, id)));
+  const pending = readPending();
+  let changed = false;
+  for (const [key, w] of pendingFor(uid)) {
+    if (w.cloudConfirmed || !confirmedInCloud.has(confirmedKey(uid, w.id))) continue;
+    pending[key] = { ...w, cloudConfirmed: true };
+    changed = true;
+  }
+  if (changed) writePending(pending);
+}
+
+/** The cloud says this workout was deleted elsewhere: let it go, and tell the athlete. */
+function dropDeletedElsewhere(uid: string, key: string, savedAt: string | undefined, workout: Workout): void {
+  settlePending(key, savedAt);
+  confirmedInCloud.delete(confirmedKey(uid, workout.id));
+  pendingDroppedListeners.forEach(l => l());
+  const msg = `"${workout.name || 'Workout'}" was deleted on another device, so your last change to it wasn't kept.`;
+  syncErrorListeners.forEach(l => l(msg));
+}
+
+/** Writes one pending copy and settles it once the cloud has answered. */
+async function uploadPending(uid: string, key: string, entry: PendingWorkout): Promise<Workout> {
+  const { pendingSavedAt, cloudConfirmed, ...workout } = entry;
+  try {
+    const saved = await cloud.saveWorkout(uid, workout, Boolean(cloudConfirmed));
+    noteConfirmed(uid, [saved.id]);
+    settlePending(key, pendingSavedAt);
+    return saved;
+  } catch (err: any) {
+    if (!cloudConfirmed || err?.code !== 'not-found') throw err;
+    dropDeletedElsewhere(uid, key, pendingSavedAt, workout);
+    return workout;
+  }
 }
 
 function cloudSaveWorkout(uid: string, workout: Workout): Promise<Workout> {
   const key = `${uid}:${workout.id}`;
-  writePending({ ...readPending(), [key]: workout });
-  return cloud.saveWorkout(uid, workout).then(saved => {
-    const pending = readPending();
-    delete pending[key];
-    writePending(pending);
-    return saved;
+  const pending = readPending();
+  const entry: PendingWorkout = {
+    ...workout,
+    pendingSavedAt: new Date().toISOString(),
+    // After a reload only the copy being replaced may still know this.
+    cloudConfirmed: confirmedInCloud.has(confirmedKey(uid, workout.id)) || Boolean(pending[key]?.cloudConfirmed)
+  };
+  writePending({ ...pending, [key]: entry });
+  return uploadPending(uid, key, entry);
+}
+
+/** Retries one leftover save, unless the cloud already has this copy or a newer one, or it was deleted. */
+async function retryPendingWorkout(uid: string, key: string, entry: PendingWorkout): Promise<void> {
+  const savedAt = entry.pendingSavedAt;
+  if (savedAt) {
+    // Throws if the cloud can't be reached: the copy is kept, because not knowing is not "deleted".
+    const inCloud = await cloud.fetchWorkoutStatus(uid, entry.id);
+    if (!inCloud.exists && entry.cloudConfirmed) {
+      if (readPending()[key]?.pendingSavedAt === savedAt) dropDeletedElsewhere(uid, key, savedAt, entry);
+      return;
+    }
+    if (inCloud.updatedAt && new Date(inCloud.updatedAt).getTime() >= new Date(savedAt).getTime()) {
+      settlePending(key, savedAt);
+      return;
+    }
+  }
+  // Deleted or saved again while we were asking: nothing left to retry.
+  const now = readPending()[key];
+  if (!now || now.pendingSavedAt !== savedAt) return;
+  await uploadPending(uid, key, entry);
+}
+
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** The browser is online but the cloud isn't answering yet: try again shortly. */
+function retryLater(uid: string): void {
+  clearTimeout(retryTimer);
+  const epoch = sync.epoch;
+  retryTimer = setTimeout(() => {
+    if (epoch === sync.epoch) syncEverything(uid).catch(err => console.warn('[Sync] Will retry:', err));
+  }, 30_000);
+}
+
+let pendingRetry: { uid: string; run: Promise<void> } | null = null;
+
+function retryPendingWorkouts(uid: string): Promise<void> {
+  if (pendingRetry?.uid === uid) return pendingRetry.run;
+  const epoch = sync.epoch;
+  const run = track(
+    Promise.all(
+      pendingFor(uid).map(([key, w]) =>
+        retryPendingWorkout(uid, key, w).catch(err => {
+          // The copy stays on the device for the next try. Being offline is not a failure.
+          if (epoch !== sync.epoch || isOffline()) return;
+          if (err?.code === 'unavailable') {
+            retryLater(uid);
+            return;
+          }
+          markSyncFailed();
+          reportSaveError(err, `workout "${w.name || 'session'}"`);
+        })
+      )
+    )
+  ).then(() => {
+    if (pendingRetry?.run === run) pendingRetry = null;
+  });
+  pendingRetry = { uid, run };
+  return run;
+}
+
+/** Retries what is left, then waits for the cloud to answer every write. True only if nothing is left over. */
+async function syncEverything(uid: string): Promise<boolean> {
+  const { epoch, failures } = sync;
+  await retryPendingWorkouts(uid);
+  await waitForPendingWrites(db);
+  await new Promise(r => setTimeout(r, 0)); // let refused writes report themselves first
+  if (epoch !== sync.epoch) return false;
+  const ok = sync.failures === failures && pendingFor(uid).length === 0;
+  if (ok) {
+    sync.confirmed = true;
+    sync.failed = false;
+  }
+  emitSyncState();
+  return ok;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('offline', emitSyncState);
+  window.addEventListener('online', () => {
+    emitSyncState();
+    const u = realUser();
+    if (u && !isGuestMode()) syncEverything(u.uid).catch(err => console.warn('[Sync] Will retry:', err));
   });
 }
 
-function retryPendingWorkouts(uid: string) {
-  const pending = readPending();
-  for (const [key, w] of Object.entries(pending)) {
-    if (key.startsWith(`${uid}:`)) background(cloudSaveWorkout(uid, w), `workout "${w.name}"`);
-  }
-}
-
 // Latest known data, used to give the AI coach context and to build backups.
+/** The signed-in person's own profile, once it has loaded. Never defaults or the guest's. */
+let loadedProfile: { uid: string; profile: UserProfile } | null = null;
+
 let latest: AthleteData & { username: string } = {
   workouts: [],
   templates: [],
@@ -239,6 +495,79 @@ let latest: AthleteData & { username: string } = {
   loading: true,
   username: 'Athlete'
 };
+
+// ---------------------------------------------------------------------------
+// Account setup. The live subscription starts as soon as Firebase creates the account, often
+// before register() continues, so whichever runs first must know what was typed at sign-up.
+// ---------------------------------------------------------------------------
+
+interface SignUp {
+  email: string;
+  name: string;
+  choices: Partial<UserProfile>;
+}
+
+/** Kept until the cloud has the profile, so closing the app or a failed save doesn't lose it. */
+const SIGN_UP_KEY = 'training_intel_sign_up_v1';
+let currentSignUp: SignUp | null = null;
+
+function rememberSignUp(signUp: SignUp): void {
+  currentSignUp = signUp;
+  try { localStorage.setItem(SIGN_UP_KEY, JSON.stringify(signUp)); } catch {}
+}
+
+function forgetSignUp(): void {
+  currentSignUp = null;
+  try { localStorage.removeItem(SIGN_UP_KEY); } catch {}
+}
+
+function readSignUp(email: string): SignUp | null {
+  let signUp = currentSignUp;
+  if (!signUp) {
+    try { signUp = JSON.parse(localStorage.getItem(SIGN_UP_KEY) || 'null'); } catch {}
+  }
+  return signUp && signUp.email === email.toLowerCase() ? signUp : null;
+}
+
+function starterProfile(u: FirebaseUser): { name: string; choices: Partial<UserProfile> } {
+  const signUp = readSignUp(u.email || '');
+  return { name: signUp?.name || formatAthleteName(u.displayName, u.email || ''), choices: signUp?.choices || {} };
+}
+
+const setups = new Map<string, Promise<boolean>>();
+
+/** Creates the account's documents if they are missing. False: the cloud couldn't be reached. */
+function setUpAccount(u: FirebaseUser): Promise<boolean> {
+  const running = setups.get(u.uid);
+  if (running) return running;
+  const email = u.email || '';
+  const { name, choices } = starterProfile(u);
+  const run = cloud
+    .ensureAthleteAccount(u.uid, email, name, choices)
+    .then(done => {
+      if (done && readSignUp(email)) {
+        try { localStorage.removeItem(SIGN_UP_KEY); } catch {}
+      }
+      return done;
+    })
+    .finally(() => setups.delete(u.uid));
+  setups.set(u.uid, run);
+  return run;
+}
+
+/** Sets the account up, and keeps trying while the athlete stays signed in. */
+async function setUpAccountUntilDone(u: FirebaseUser): Promise<void> {
+  const epoch = sync.epoch;
+  while (epoch === sync.epoch) {
+    const done = await setUpAccount(u).catch(err => {
+      console.warn('[Account] Setup will retry:', err);
+      return false;
+    });
+    if (done) return;
+    await new Promise(r => setTimeout(r, 30_000));
+  }
+  throw new Error('signed out before the account was set up');
+}
 
 // ---------------------------------------------------------------------------
 // Network helper for the AI server (verified token, timeout, retries)
@@ -312,15 +641,31 @@ function aiContext() {
 
 type LegacyListener = (message: string) => void;
 const legacyListeners = new Set<LegacyListener>();
-let legacyRun: Promise<TransferResult> | null = null;
+let legacyRun: { uid: string; session: number; password?: string; run: Promise<TransferResult> } | null = null;
+/** Goes up at every sign-out, so a transfer still running for the last person is recognised. */
+let session = 0;
 
+/** How this person signed in this time. An account can have both Google and a password. */
+let signedInWith: { uid: string; provider: string } | null = null;
+
+async function learnSignInMethod(u: FirebaseUser): Promise<void> {
+  try {
+    const provider = (await u.getIdTokenResult()).signInProvider;
+    if (provider && auth.currentUser?.uid === u.uid) signedInWith = { uid: u.uid, provider };
+  } catch {
+    // offline with an expired token: go by the linked providers until it is known
+  }
+}
+
+/** Decided by the current sign-in, as the server does, not by which providers are linked. */
 function isGoogleUser(u: FirebaseUser): boolean {
+  if (signedInWith?.uid === u.uid) return signedInWith.provider === 'google.com';
   return u.providerData.some(p => p.providerId === 'google.com');
 }
 
 async function legacyPost<T>(path: string, body: unknown, token?: string): Promise<{ status: number; data: T }> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 45_000);
+  const timer = setTimeout(() => controller.abort(), 90_000); // the server gives each old server 60s
   try {
     const res = await fetch(`${BASE_URL}${path}`, {
       method: 'POST',
@@ -335,11 +680,8 @@ async function legacyPost<T>(path: string, body: unknown, token?: string): Promi
   }
 }
 
-/**
- * Copies the athlete's workouts, templates, profile and AI chat from the old server into
- * Firestore. Runs once per account (retried on the next sign-in if anything fails) and
- * merges without overwriting: see planBackupImport.
- */
+const USED_GOOGLE_BEFORE = 'If you used Google on the previous version, sign in with Google to bring your workouts over.';
+
 interface TransferResult {
   status: 'moved' | 'nothing-new' | 'not-found' | 'needs-password' | 'disabled' | 'skipped';
   message?: string;
@@ -348,87 +690,158 @@ interface TransferResult {
 const LEGACY_RECHECK_KEY = 'training_intel_legacy_checked_at';
 const LEGACY_RECHECK_EVERY_MS = 6 * 60 * 60 * 1000;
 
+interface LegacyExport {
+  found: boolean;
+  needsPassword?: boolean;
+  disabled?: boolean;
+  error?: string;
+  sources?: Array<{
+    name: string;
+    status: 'found' | 'not-found' | 'unavailable';
+    archive?: TrainingDataArchive;
+    chatHistory?: AIMessage[];
+  }>;
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
 /**
- * Copies the athlete's workouts, templates, profile and AI chat from the old server into
- * Firestore, merging without overwriting (see planBackupImport). The first run moves
- * everything; later runs ("re-checks") add only workouts that appeared on the previous
- * version since, e.g. ones the old app had kept on a phone and uploaded later. Workouts
- * already moved once are never re-added, so deleting one here keeps it deleted.
+ * Copies the athlete's workouts, templates, profile and AI chat from the old servers into
+ * Firestore, merging without overwriting (see planBackupImport). Each old server is handled
+ * and marked done on its own: the first time it brings everything, later only workouts that
+ * appeared there since. Workouts brought in once, from anywhere, are never re-added, so
+ * deleting one here keeps it deleted.
  */
 function transferFromPreviousVersion(password?: string, knownOldAccount = false, manual = false): Promise<TransferResult> {
-  if (legacyRun) return legacyRun;
-  legacyRun = (async (): Promise<TransferResult> => {
-    const u = realUser();
-    if (!u || !u.email) return { status: 'skipped' };
-    const uid = u.uid;
-    if (!isGoogleUser(u) && !password) return { status: 'needs-password' }; // email accounts are matched by their old password
+  const u = realUser();
+  if (!u || !u.email) return Promise.resolve({ status: 'skipped' });
+  if (!isGoogleUser(u) && !password) return Promise.resolve({ status: 'needs-password' }); // email accounts are matched by their old password
+  const uid = u.uid;
+  const email = u.email;
+  const mySession = session;
+  const stillHere = () => session === mySession && realUser()?.uid === uid;
 
-    const current = await cloud.fetchAccountFromServer(uid);
-    const recheck = Boolean(current.legacyServerImportedAt);
+  // Join a run only if it is this person's, with this password. Otherwise start another: at
+  // once for a different person, after the first one for the same person.
+  const previous = legacyRun?.uid === uid && legacyRun.session === mySession ? legacyRun : null;
+  if (previous && previous.password === password) return previous.run;
+
+  const run = (async (): Promise<TransferResult> => {
+    await previous?.run.catch(() => {});
+    if (!stillHere()) return { status: 'skipped' };
+    // The profile must exist first, or the one from the previous version has nothing to replace.
+    if (!(await setUpAccount(u))) throw new Error("couldn't reach the cloud");
 
     const token = await u.getIdToken();
-    const { status, data } = await legacyPost<any>('/legacy/export', { password }, token);
+    const { status, data } = await legacyPost<LegacyExport>('/legacy/export', { password }, token);
     if (status === 429) throw new Error(data?.error || 'Too many attempts. Please wait 15 minutes.');
     if (status !== 200) throw new Error(data?.error || `Transfer failed (HTTP ${status})`);
     if (data.disabled) return { status: 'disabled' };
-    if (!data.found) {
-      // Google: no data on the old server. Email: either no old account or a different password.
-      if (isGoogleUser(u) && !recheck) await cloud.markLegacyServerImported(uid, { found: false });
-      return { status: 'not-found' };
+    const sources = Array.isArray(data.sources) ? data.sources : [];
+
+    if (!stillHere()) return { status: 'skipped' };
+    const account = await cloud.fetchAccountFromServer(uid);
+    const doneBefore = account.legacyServerSources;
+    const movedBefore = new Set(account.legacyMovedIds);
+    // Kept up to date between sources, so the second one merges with what the first brought.
+    const current = { workouts: account.workouts, templates: account.templates, profile: account.profile };
+    let hasChat = account.hasChat;
+
+    const totals = { added: 0, updated: 0, templatesAdded: 0, profileRestored: false };
+    let anyFirstTime = false;
+    let firstError: unknown = null;
+
+    for (const source of sources) {
+      if (source.status !== 'found') continue;
+      if (!stillHere()) return { status: 'skipped' };
+      const firstTime = !doneBefore[source.name];
+      try {
+        const archive = storageVault.parseArchive(JSON.stringify(source.archive ?? null));
+        if (!archive) throw new Error('The previous version sent data in an unexpected format.');
+        const everyId = (archive.workouts || [])
+          .filter(w => isGenuineWorkout(withReadableDates(w)))
+          .map(w => cloud.toSafeId(w.id));
+        archive.workouts = (archive.workouts || []).filter(w => !movedBefore.has(cloud.toSafeId(w?.id)));
+        if (firstTime) {
+          anyFirstTime = true;
+          // parseArchive makes up a profile when there is none; that must not replace a real one.
+          if (!source.archive?.profile) archive.profile = undefined as any;
+        } else {
+          const here = new Set(current.workouts.map(w => cloud.toSafeId(w.id)));
+          archive.workouts = archive.workouts.filter(w => !here.has(cloud.toSafeId(w?.id)));
+          archive.templates = [];
+          archive.profile = undefined as any;
+        }
+        const plan = planBackupImport(archive, current);
+        const chat = firstTime && !hasChat && Array.isArray(source.chatHistory) ? source.chatHistory : [];
+
+        const writes: Promise<unknown>[] = [];
+        if (plan.workoutsToWrite.length) writes.push(cloud.saveWorkouts(uid, plan.workoutsToWrite));
+        for (const t of plan.templatesToWrite) writes.push(cloud.saveTemplate(uid, t));
+        if (plan.profileToWrite) writes.push(cloud.saveProfile(uid, email, plan.profileToWrite));
+        if (chat.length) writes.push(cloud.saveChatHistory(uid, chat));
+        // Only record the transfer once every write is confirmed by the cloud.
+        await track(Promise.all(writes));
+        await track(cloud.markLegacySourceImported(uid, source.name, { ...plan.stats, chatMessages: chat.length }, everyId, firstTime));
+
+        const written = new Set(plan.workoutsToWrite.map(w => cloud.toSafeId(w.id)));
+        current.workouts = [...current.workouts.filter(w => !written.has(cloud.toSafeId(w.id))), ...plan.workoutsToWrite];
+        current.templates = [...current.templates, ...plan.templatesToWrite];
+        if (plan.profileToWrite) current.profile = plan.profileToWrite;
+        hasChat = hasChat || chat.length > 0;
+        totals.added += plan.stats.added;
+        totals.updated += plan.stats.updated;
+        totals.templatesAdded += plan.stats.templatesAdded;
+        totals.profileRestored = totals.profileRestored || plan.stats.profileRestored;
+      } catch (err) {
+        firstError = firstError || err; // this source is retried next time; carry on with the others
+      }
     }
 
-    const archive = storageVault.parseArchive(JSON.stringify(data.archive));
-    if (!archive) throw new Error('The previous version sent data in an unexpected format.');
-    const cloudIds = new Set(current.workouts.map(w => cloud.toSafeId(w.id)));
-    const movedBefore = new Set(current.legacyMovedIds);
-    if (recheck) {
-      // Only workouts never moved before; templates/profile/chat were handled the first time.
-      archive.workouts = (archive.workouts || []).filter((w: any) => w && typeof w.id === 'string' && !movedBefore.has(cloud.toSafeId(w.id)) && !cloudIds.has(cloud.toSafeId(w.id)));
-      archive.templates = [];
-      archive.profile = undefined as any;
+    if (!stillHere()) return { status: 'skipped' };
+    const missing = sources.filter(s => s.status === 'unavailable');
+    if (!firstError && missing.length === 0) {
+      try { localStorage.setItem(`${LEGACY_RECHECK_KEY}_${uid}`, String(Date.now())); } catch {}
     }
-    const plan = planBackupImport(archive, current);
 
-    const writes: Promise<unknown>[] = [];
-    if (plan.workoutsToWrite.length) writes.push(cloud.saveWorkouts(uid, plan.workoutsToWrite));
-    for (const t of plan.templatesToWrite) writes.push(cloud.saveTemplate(uid, t));
-    if (plan.profileToWrite) writes.push(cloud.saveProfile(uid, u.email, plan.profileToWrite));
-    const chat = Array.isArray(data.chatHistory) ? data.chatHistory : [];
-    const moveChat = !recheck && !current.hasChat && chat.length > 0;
-    if (moveChat) writes.push(cloud.saveChatHistory(uid, chat));
-    // Only record the transfer once every write is confirmed by the cloud.
-    await Promise.all(writes);
-
-    const allMoved = new Set(movedBefore);
-    for (const w of plan.workoutsToWrite) allMoved.add(cloud.toSafeId(w.id));
-    if (!recheck) for (const w of (data.archive.workouts || [])) if (w && typeof w.id === 'string') allMoved.add(cloud.toSafeId(w.id));
-    await cloud.markLegacyServerImported(uid, { ...plan.stats, chatMessages: moveChat ? chat.length : 0 }, [...allMoved], recheck);
-    try { localStorage.setItem(`${LEGACY_RECHECK_KEY}_${uid}`, String(Date.now())); } catch {}
-
-    const moved = plan.stats.added + plan.stats.updated;
-    if (moved > 0 || plan.stats.profileRestored) {
-      const message = recheck
-        ? `Found ${plan.stats.added} more workout${plan.stats.added === 1 ? '' : 's'} on the previous version and added ${plan.stats.added === 1 ? 'it' : 'them'} to your history.`
-        : `Moved your data from the previous version: ${describeImport(plan.stats)}`;
+    let message = '';
+    if (totals.added + totals.updated > 0 || totals.profileRestored) {
+      message = anyFirstTime
+        ? `Moved your data from the previous version: ${[
+            `${plural(totals.added, 'workout')} added`,
+            totals.updated ? `${totals.updated} updated to the newer copy` : '',
+            `${plural(totals.templatesAdded, 'template')} added`,
+            totals.profileRestored ? 'profile restored' : ''
+          ].filter(Boolean).join(', ')}.`
+        : `Found ${plural(totals.added, 'more workout')} on the previous version and added ${totals.added === 1 ? 'it' : 'them'} to your history.`;
       legacyListeners.forEach(l => l(message));
-      return { status: 'moved', message };
     }
+    if (firstError) throw firstError;
+    if (missing.some(s => !doneBefore[s.name])) {
+      const notice = "Part of the previous version didn't answer, so some older workouts may still be missing. Nothing was lost. We'll look again next time you sign in, or use \"Bring Over Missing Workouts\" in Settings.";
+      if (manual) message = [message, notice].filter(Boolean).join(' ');
+      else if (data.found) syncErrorListeners.forEach(l => l(notice));
+    }
+    // Google: no data on the old servers. Email: either no old account or a different password.
+    if (!data.found) return { status: 'not-found' };
+    if (message) return { status: 'moved', message };
     return { status: 'nothing-new', message: 'Everything from the previous version is already here.' };
   })()
     .catch((err): TransferResult => {
       console.warn('[Transfer] Will retry next sign-in:', err);
+      if (!stillHere()) return { status: 'skipped' };
       if (manual) throw err;
       // Only worry the athlete when we know they have data on the previous version.
-      const u = realUser();
-      if (knownOldAccount || (u && isGoogleUser(u))) {
+      if (knownOldAccount || isGoogleUser(u)) {
         syncErrorListeners.forEach(l => l(`Couldn't finish moving your data from the previous version yet (${err?.message || err}). Nothing was lost — it will retry next time you sign in.`));
       }
       return { status: 'skipped' };
     })
     .finally(() => {
-      legacyRun = null;
+      if (legacyRun?.run === run) legacyRun = null;
     });
-  return legacyRun;
+  legacyRun = { uid, session: mySession, password, run };
+  return run;
 }
 
 /** Google accounts: look for new workouts on the previous version now and then (cheap, silent). */
@@ -441,14 +854,38 @@ function maybeRecheckPreviousVersion(uid: string): void {
 }
 
 /** Old (pre-Firebase) email account? Checks the email + password against the previous version. */
-async function previousVersionAccepts(email: string, password: string): Promise<boolean> {
+async function previousVersionAccepts(email: string, password: string): Promise<boolean | 'unavailable'> {
   try {
     const { status, data } = await legacyPost<any>('/legacy/verify', { email, password });
     if (status === 429 && data?.error) throw new Error(data.error);
+    if (status >= 500) return 'unavailable';
     return status === 200 && Boolean(data?.valid);
   } catch (err: any) {
     if (err?.message?.includes('Too many')) throw err;
-    return false;
+    return 'unavailable';
+  }
+}
+
+/**
+ * What a backup file is compared with. Always read from the server: what is on screen may not
+ * have loaded yet, and a workout missing from it would let an old file replace a newer copy.
+ */
+async function readAccountForImport(uid: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const account = await Promise.race([
+      cloud.fetchAccountFromServer(uid),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('timed out')), 20_000);
+      })
+    ]);
+    // Finished workouts still waiting on this device count too, dated when they were saved.
+    return { ...account, workouts: withPending(uid, account.workouts, true) };
+  } catch (err) {
+    console.warn('[Backup] Could not read the account:', err);
+    throw new Error("Couldn't read your account in the cloud to compare it with the backup, so nothing was changed. Please check your connection and try again.");
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -468,16 +905,8 @@ export const api = {
     trainingDaysPerWeek?: number;
     weightUnit?: 'kg' | 'lbs';
   }): Promise<AuthResponse> {
-    setGuestMode(false);
     const email = params.email.trim().toLowerCase();
     const name = formatAthleteName(params.username, email);
-    let cred;
-    try {
-      cred = await createUserWithEmailAndPassword(auth, email, params.password);
-    } catch (err) {
-      throw friendlyAuthError(err);
-    }
-    await updateFirebaseProfile(cred.user, { displayName: name }).catch(() => {});
     const initial: Partial<UserProfile> = {
       primaryGoal: (params.primaryGoal || 'hypertrophy') as any,
       experienceLevel: (params.experienceLevel || 'intermediate') as any,
@@ -485,7 +914,25 @@ export const api = {
       weightUnit: params.weightUnit || 'kg',
       preferredUnit: params.weightUnit || 'kg'
     };
-    await cloud.ensureAthleteAccount(cred.user.uid, email, name, initial);
+    rememberSignUp({ email, name, choices: initial });
+    let cred;
+    try {
+      cred = await createUserWithEmailAndPassword(auth, email, params.password);
+    } catch (err) {
+      forgetSignUp(); // nothing was created, so these must not reach an account that already exists
+      throw friendlyAuthError(err);
+    }
+    setGuestMode(false); // only now: a failed attempt leaves the demo as it was
+    signedInWith = { uid: cred.user.uid, provider: 'password' };
+    await updateFirebaseProfile(cred.user, { displayName: name }).catch(() => {});
+    // The account exists now, so a failure here is not a failed sign-up: it is tried again.
+    const saved = await setUpAccount(cred.user).catch(err => {
+      console.warn('[Account] Setup will retry:', err);
+      return false;
+    });
+    if (!saved) {
+      syncErrorListeners.forEach(l => l("Your account is ready, but your profile isn't saved to the cloud yet. Your choices are kept on this device and we'll keep trying."));
+    }
     transferFromPreviousVersion(params.password);
     const profile = { ...DEFAULT_USER_PROFILE, ...initial, id: `prof_${cred.user.uid}`, name } as UserProfile;
     return { success: true, token: '', user: toAuthUser(cred.user, name), profile };
@@ -498,7 +945,6 @@ export const api = {
    * code NEEDS_NEW_PASSWORD and the form asks for a new one (sent as newPassword).
    */
   async login(params: { email: string; password: string; newPassword?: string }): Promise<AuthResponse> {
-    setGuestMode(false);
     const email = params.email.trim().toLowerCase();
     const password = params.password;
     const newPassword = params.newPassword?.trim() || '';
@@ -512,7 +958,11 @@ export const api = {
       const notFound = ['auth/invalid-credential', 'auth/user-not-found', 'auth/wrong-password'].includes(err?.code);
       // First sign-in since the upgrade: if the previous version knows this email + password,
       // create the account here and bring the data across.
-      if (notFound && (await previousVersionAccepts(email, password))) {
+      const oldAccount = notFound ? await previousVersionAccepts(email, password) : false;
+      if (oldAccount === 'unavailable') {
+        throw new Error("Email or password is incorrect. If this is your first time on the new version, we couldn't reach the previous one to check your account just now: please try again in a minute.");
+      }
+      if (oldAccount) {
         let finalPassword = password;
         if (password.length < 6) {
           if (!newPassword) {
@@ -533,13 +983,16 @@ export const api = {
           }
           throw friendlyAuthError(createErr);
         }
-      } else if (password.length < 6) {
-        throw new Error('Email or password is incorrect.');
+      } else if (notFound) {
+        // The same words for every reason, so they tell a stranger nothing about an account.
+        throw new Error(`Email or password is incorrect. ${USED_GOOGLE_BEFORE}`);
       } else {
         throw friendlyAuthError(err);
       }
     }
-    await cloud.ensureAthleteAccount(cred.user.uid, email, formatAthleteName(cred.user.displayName, email)).catch(() => {});
+    setGuestMode(false); // only now: a failed attempt leaves the demo as it was
+    signedInWith = { uid: cred.user.uid, provider: 'password' };
+    await setUpAccount(cred.user).catch(() => {});
     // The old password is what unlocks the data on the previous version.
     transferFromPreviousVersion(password, createdFromOldAccount);
     const user = toAuthUser(cred.user);
@@ -549,7 +1002,6 @@ export const api = {
 
   /** Signs in with Google (or completes a sign-in already done with signInWithGoogle). */
   async loginWithGoogle(_params?: { uid?: string; email?: string; displayName?: string }): Promise<AuthResponse> {
-    setGuestMode(false);
     let u = realUser();
     if (!u) {
       try {
@@ -559,7 +1011,9 @@ export const api = {
       }
     }
     const user = toAuthUser(u);
-    await cloud.ensureAthleteAccount(u.uid, user.email, user.username).catch(() => {});
+    setGuestMode(false); // only now: a failed attempt leaves the demo as it was
+    signedInWith = { uid: u.uid, provider: 'google.com' };
+    await setUpAccount(u).catch(() => {});
     transferFromPreviousVersion();
     return { success: true, token: '', user, profile: { ...DEFAULT_USER_PROFILE, name: user.username } as UserProfile };
   },
@@ -593,6 +1047,11 @@ export const api = {
   async logout(): Promise<void> {
     setGuestMode(false);
     guest.listeners.clear();
+    session++;
+    loadedProfile = null;
+    signedInWith = null;
+    currentSignUp = null; // the stored copy stays until the cloud has the profile
+    resetSyncState();
     latest = { workouts: [], templates: [], profile: null, loading: true, username: 'Athlete' };
     const u = auth.currentUser;
     if (u?.isAnonymous) {
@@ -619,7 +1078,7 @@ export const api = {
       case 'not-found':
         throw new Error(isGoogleUser(u)
           ? 'No account for this Google address was found on the previous version.'
-          : 'That password doesn\'t match your account on the previous version.');
+          : `That password doesn't match an email account on the previous version. ${USED_GOOGLE_BEFORE}`);
       case 'disabled':
         throw new Error('Moving data from the previous version has been switched off.');
       default:
@@ -644,6 +1103,14 @@ export const api = {
     return () => syncErrorListeners.delete(listener);
   },
 
+  /** Tells the listener the current state at once, then every time it changes. */
+  onSyncState(listener: (s: SyncState) => void): () => void {
+    sync.last = currentSyncState();
+    sync.listeners.add(listener);
+    listener(sync.last);
+    return () => sync.listeners.delete(listener);
+  },
+
   // ----- Live data ---------------------------------------------------------
 
   /**
@@ -665,17 +1132,27 @@ export const api = {
     const state: AthleteData = { workouts: [], templates: [], profile: null, loading: true };
     let gotWorkouts = false;
     let gotAccount = false;
+    let listed: Workout[] = []; // the cloud's list, or the device's copy of it
+    let serverAnswered = false;
+
+    // Nothing from the guest demo or the last person may stand in for this person's data.
+    if (loadedProfile?.uid !== uid) loadedProfile = null;
+    latest = { ...state, username: formatAthleteName(u.displayName, email) };
 
     const push = () => {
+      if (realUser()?.uid !== uid) return; // someone else has signed in since
       state.loading = !(gotWorkouts && gotAccount);
+      if (gotWorkouts) state.workouts = sortWorkoutsNewestFirst(withPending(uid, listed, serverAnswered));
       latest = { ...state, username: state.profile?.name || formatAthleteName(u.displayName, email) };
       handlers.onData({ ...state });
     };
 
     const unsub = cloud.subscribeToAthleteData(uid, {
-      onWorkouts: workouts => {
+      onWorkouts: (workouts, fromCache, confirmedIds) => {
+        noteConfirmed(uid, confirmedIds);
         gotWorkouts = true;
-        state.workouts = workouts;
+        listed = workouts;
+        serverAnswered = serverAnswered || !fromCache;
         push();
       },
       onTemplates: templates => {
@@ -686,7 +1163,8 @@ export const api = {
         gotAccount = true;
         state.profile = account?.profile
           ? { ...account.profile, name: formatAthleteName(account.profile.name || account.username, email) }
-          : { ...DEFAULT_USER_PROFILE, id: `prof_${uid}`, name: formatAthleteName(u.displayName, email) } as UserProfile;
+          : { ...DEFAULT_USER_PROFILE, ...starterProfile(u).choices, id: `prof_${uid}`, name: starterProfile(u).name } as UserProfile;
+        if (realUser()?.uid === uid) loadedProfile = account?.profile ? { uid, profile: state.profile } : null;
         push();
       },
       onError: err => {
@@ -695,11 +1173,18 @@ export const api = {
       }
     });
 
-    retryPendingWorkouts(uid);
+    const onDropped = () => {
+      // Only for one that was on screen because it was waiting; the listing reports the rest.
+      if (gotWorkouts && withPending(uid, listed, serverAnswered).length < state.workouts.length) push();
+    };
+    pendingDroppedListeners.add(onDropped);
+
+    resetSyncState();
+    syncEverything(uid).catch(err => console.warn('[Sync] Will retry:', err));
 
     // First-time setup and one-off import of anything the old app left on this device.
-    cloud
-      .ensureAthleteAccount(uid, email, formatAthleteName(u.displayName, email))
+    learnSignInMethod(u)
+      .then(() => setUpAccountUntilDone(u))
       .then(() => cloud.importLegacyDeviceData(uid, email))
       .then(n => {
         if (isGoogleUser(u)) maybeRecheckPreviousVersion(u.uid);
@@ -710,7 +1195,10 @@ export const api = {
       })
       .catch(err => console.warn('[Account] Setup will retry next launch:', err));
 
-    return unsub;
+    return () => {
+      pendingDroppedListeners.delete(onDropped);
+      unsub();
+    };
   },
 
   // ----- Workouts -----------------------------------------------------------
@@ -736,7 +1224,9 @@ export const api = {
       guest.emit();
       return;
     }
-    background(cloud.deleteWorkout(requireUid(), id), 'the workout deletion');
+    const uid = requireUid();
+    forgetPending(uid, id);
+    background(cloud.deleteWorkout(uid, id), 'the workout deletion');
   },
 
   async clearAllWorkouts(): Promise<void> {
@@ -745,7 +1235,9 @@ export const api = {
       guest.emit();
       return;
     }
-    await cloud.deleteAllWorkouts(requireUid());
+    const uid = requireUid();
+    forgetPending(uid);
+    await track(cloud.deleteAllWorkouts(uid));
   },
 
   async purgeInvalidWorkouts(): Promise<number> {
@@ -753,15 +1245,26 @@ export const api = {
     return cloud.deleteInvalidWorkouts(requireUid());
   },
 
-  /** Waits until every change made on this device is confirmed by the cloud. */
+  /** Retries anything left over, then waits until the cloud has confirmed every change. */
   async syncAllData(): Promise<{ success: boolean; message?: string }> {
     if (isGuestMode()) return { success: true, message: 'Guest demo data lives on this device only.' };
-    requireUid();
+    const uid = requireUid();
     const timeout = new Promise<'timeout'>(r => setTimeout(() => r('timeout'), 15_000));
-    const result = await Promise.race([waitForPendingWrites(db).then(() => 'ok' as const), timeout]);
-    return result === 'ok'
-      ? { success: true, message: 'Everything is saved to the cloud.' }
-      : { success: false, message: 'Saved on this device. It will upload automatically when you are back online.' };
+    // A sign-in that finishes meanwhile restarts the bookkeeping: that is no failed save, so check again.
+    const check = async (): Promise<boolean | 'switched'> => {
+      for (;;) {
+        const { epoch } = sync;
+        const ok = await syncEverything(uid).catch(() => false);
+        if (epoch === sync.epoch) return ok;
+        if (auth.currentUser?.uid !== uid) return 'switched';
+      }
+    };
+    const result = await Promise.race([check(), timeout]);
+    if (auth.currentUser?.uid !== uid || result === 'switched') return { success: false };
+    if (result === true) return { success: true, message: 'Everything is saved to the cloud.' };
+    return result === 'timeout' || isOffline()
+      ? { success: false, message: 'Saved on this device. It will upload automatically when you are back online.' }
+      : { success: false, message: "Some changes couldn't be saved to the cloud. Finished workouts are kept on this device and will be tried again." };
   },
 
   // ----- Templates ----------------------------------------------------------
@@ -788,7 +1291,16 @@ export const api = {
   // ----- Profile ------------------------------------------------------------
 
   async updateProfile(changes: Partial<UserProfile>): Promise<UserProfile> {
-    const base = latest.profile || DEFAULT_USER_PROFILE;
+    const u = realUser();
+    if (!isGuestMode()) {
+      if (!u) throw new Error('You are signed out. Please sign in again.');
+      // The form sends every field, so one filled in from defaults would replace the real
+      // profile. Refused, not kept for later, for the same reason.
+      if (loadedProfile?.uid !== u.uid) {
+        throw new Error("your profile hasn't loaded yet, so nothing was changed. Please try again in a moment.");
+      }
+    }
+    const base = isGuestMode() ? guest.profile : loadedProfile!.profile;
     const now = new Date().toISOString();
     // customizedAt marks a profile the athlete has edited, so a backup import never overwrites it
     const merged = { ...base, ...changes, id: base.id || `prof_${Date.now()}`, updatedAt: now, customizedAt: now } as UserProfile;
@@ -797,7 +1309,6 @@ export const api = {
       guest.emit();
       return merged;
     }
-    const u = realUser();
     if (!u) throw new Error('You are signed out. Please sign in again.');
     background(cloud.saveProfile(u.uid, u.email || '', merged), 'your profile');
     if (changes.name && changes.name !== u.displayName) {
@@ -840,13 +1351,8 @@ export const api = {
     if (!archive) {
       throw new Error('Invalid training intelligence backup file. Please check the JSON format.');
     }
-    const plan = planBackupImport(archive, {
-      workouts: latest.workouts,
-      templates: latest.templates === WORKOUT_TEMPLATES ? [] : latest.templates,
-      profile: latest.profile
-    });
-
     if (isGuestMode()) {
+      const plan = planBackupImport(archive, { workouts: guest.workouts, templates: guest.templates, profile: guest.profile });
       const map = new Map(guest.workouts.map(w => [w.id, w]));
       plan.workoutsToWrite.forEach(w => map.set(w.id, w));
       guest.workouts = sortWorkoutsNewestFirst(Array.from(map.values()));
@@ -858,6 +1364,12 @@ export const api = {
 
     const u = realUser();
     if (!u) throw new Error('You are signed out. Please sign in again.');
+    const mySession = session;
+    const account = await readAccountForImport(u.uid);
+    if (session !== mySession || realUser()?.uid !== u.uid) {
+      throw new Error('You signed out before the backup was restored, so nothing was changed.');
+    }
+    const plan = planBackupImport(archive, account);
     const writes: Promise<unknown>[] = [];
     if (plan.workoutsToWrite.length) writes.push(cloud.saveWorkouts(u.uid, plan.workoutsToWrite));
     for (const t of plan.templatesToWrite) writes.push(cloud.saveTemplate(u.uid, t));
@@ -884,7 +1396,7 @@ export const api = {
       }
       return;
     }
-    if (mode === 'empty') await cloud.deleteAllWorkouts(requireUid());
+    if (mode === 'empty') await this.clearAllWorkouts();
   },
 
   // ----- Health ---------------------------------------------------------------
@@ -938,7 +1450,7 @@ export const api = {
     }
     const u = realUser();
     if (!u) return;
-    cloud.saveChatHistory(u.uid, history).catch(err => console.warn('[Chat] Could not save history:', err));
+    background(cloud.saveChatHistory(u.uid, history), 'your AI coach chat');
   },
 
   async clearChatHistory(): Promise<void> {

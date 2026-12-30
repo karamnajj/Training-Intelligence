@@ -19,5 +19,12 @@ id_rsa*
 .env.local
 .env.*.local
 
-# Legacy server database (no longer used; contained password hashes and session tokens)
+# User data and server bundles: never commit
 data/
+android/app/src/main/assets/public/data/
+android/app/src/main/assets/public/server.cjs*
+ios/App/App/public/data/
+ios/App/App/public/server.cjs*
+
+# Tickets stay on this machine
+tickets/TI-*

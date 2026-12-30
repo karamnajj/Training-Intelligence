@@ -1,6 +1,6 @@
 import { Workout, PersonalRecord } from '../types';
 import { calculateEstimated1RM } from './muscleMath';
-import { isBodyweightExercise } from './exerciseDatabase';
+import { canonicalExerciseId, EXERCISES_MAP, isBodyweightExercise } from './exerciseDatabase';
 
 function workoutTime(w: Workout): number {
   const t = w.completedAt || w.startedAt;
@@ -32,6 +32,7 @@ export function computePersonalRecords(workouts: Workout[]): PersonalRecord[] {
   for (const w of chronological) {
     for (const ex of w.exercises || []) {
       if (!ex?.exerciseId) continue;
+      const exerciseId = canonicalExerciseId(ex.exerciseId);
       const validSets = setsOf(ex).filter(
         s =>
           s &&
@@ -48,12 +49,13 @@ export function computePersonalRecords(workouts: Workout[]): PersonalRecord[] {
         const reps = Number(s.reps) || 0;
         const e1rm = calculateEstimated1RM(weight, reps);
         const achievedAt = w.completedAt || w.startedAt || new Date().toISOString();
-        const existing = prMap.get(ex.exerciseId);
+        const existing = prMap.get(exerciseId);
 
         if (!existing) {
-          prMap.set(ex.exerciseId, {
-            exerciseId: ex.exerciseId,
-            exerciseName: ex.exerciseName || ex.exerciseId,
+          prMap.set(exerciseId, {
+            exerciseId,
+            // A renamed exercise shows its new library name; otherwise keep what was logged.
+            exerciseName: exerciseId !== ex.exerciseId ? EXERCISES_MAP[exerciseId].name : ex.exerciseName || exerciseId,
             maxWeightKg: weight,
             maxReps: reps,
             estimated1RMKg: e1rm,

@@ -1,6 +1,6 @@
 import { Workout, WorkoutTemplate, UserProfile, TrainingDataArchive } from '../types';
-import { isGenuineWorkout } from './storageVault';
-import { toSafeId } from './cloudStore';
+import { isDemoWorkoutId, isGenuineWorkout } from './storageVault';
+import { toSafeId, withReadableDates } from './serialize';
 
 export interface ImportPlan {
   workoutsToWrite: Workout[];
@@ -36,6 +36,8 @@ function backupIsNewer(backup: Workout, current: Workout): boolean {
   const bu = time((backup as any).updatedAt);
   const cu = time((current as any).updatedAt);
   if (bu && cu && bu !== cu) return bu > cu;
+  // Every save here is dated. An undated copy is from an older version, so it can't be newer.
+  if (cu && !bu) return false;
   const bs = completedSets(backup);
   const cs = completedSets(current);
   return bs > cs;
@@ -66,8 +68,9 @@ export function planBackupImport(
 
   const workoutsToWrite: Workout[] = [];
   const seen = new Set<string>();
-  for (const w of raw) {
-    if (!isGenuineWorkout(w)) {
+  for (const stored of raw) {
+    const w = withReadableDates(stored);
+    if (!isGenuineWorkout(w) || isDemoWorkoutId(w.id)) {
       stats.skippedNotAWorkout++;
       continue;
     }

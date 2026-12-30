@@ -17,20 +17,28 @@ import {
   connectFirestoreEmulator,
   Firestore
 } from 'firebase/firestore';
-import rawFirebaseConfig from '../../firebase-applet-config.json';
+import type { FirebaseTarget, FirebaseTargetName } from '../../firebaseTarget';
 
-// Runtime env vars (Render / Vercel) override the bundled firebase-applet-config.json
-const env = (import.meta as any).env || {};
-const firebaseConfig = {
-  projectId: env.VITE_FIREBASE_PROJECT_ID || rawFirebaseConfig.projectId,
-  appId: env.VITE_FIREBASE_APP_ID || rawFirebaseConfig.appId,
-  apiKey: env.VITE_FIREBASE_API_KEY || rawFirebaseConfig.apiKey,
-  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || rawFirebaseConfig.authDomain,
-  firestoreDatabaseId: env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || rawFirebaseConfig.firestoreDatabaseId,
-  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || rawFirebaseConfig.storageBucket,
-  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID || rawFirebaseConfig.messagingSenderId,
-  measurementId: env.VITE_FIREBASE_MEASUREMENT_ID || rawFirebaseConfig.measurementId || ''
-};
+/**
+ * The server (or the build) writes the Firebase project into the page; see firebaseTarget.ts.
+ * There is deliberately no fallback: starting on the wrong project could split someone's data.
+ */
+function readFirebaseTarget(): FirebaseTarget {
+  let target: FirebaseTarget | null = null;
+  try {
+    target = JSON.parse(document.getElementById('ti-firebase-target')?.textContent || 'null');
+  } catch {}
+  const c = target?.config;
+  if (!target?.name || !c?.projectId || !c.appId || !c.apiKey || !c.authDomain || !c.firestoreDatabaseId) {
+    throw new Error('This page has no valid Firebase settings (ti-firebase-target). Reload, or rebuild the app.');
+  }
+  return target;
+}
+
+const firebaseTarget = readFirebaseTarget();
+const firebaseConfig = firebaseTarget.config;
+
+export const firebaseTargetName: FirebaseTargetName = firebaseTarget.name;
 
 export const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
@@ -70,8 +78,8 @@ function createFirestore(): Firestore {
 export const db = createFirestore();
 export const auth = getAuth(app);
 
-// Local testing against the Firebase Emulator Suite (never enabled in production builds)
-if (env.VITE_USE_FIREBASE_EMULATORS === 'true') {
+// Local testing against the Firebase Emulator Suite
+if (firebaseTargetName === 'emulator') {
   connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
   connectFirestoreEmulator(db, '127.0.0.1', 8080);
 }

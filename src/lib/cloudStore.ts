@@ -20,108 +20,31 @@ import {
   setDoc,
   deleteDoc,
   writeBatch,
+  waitForPendingWrites,
+  arrayUnion,
+  deleteField,
+  getDocFromCache,
+  updateDoc,
+  runTransaction,
+  FieldPath,
   DocumentData
 } from 'firebase/firestore';
 import { db } from './firebase';
 import { Workout, WorkoutTemplate, UserProfile, AIMessage } from '../types';
-import { isGenuineWorkout } from './storageVault';
+import { isDemoWorkoutId, isGenuineWorkout } from './storageVault';
+import { deserializeWorkout, normalizeDate, plain, serializeTemplate, serializeWorkout, toSafeId, withReadableDates } from './serialize';
 import { DEFAULT_USER_PROFILE, WORKOUT_TEMPLATES } from './seedData';
 import { sortWorkoutsNewestFirst } from './personalRecords';
 
-const SAFE_ID = /^[a-zA-Z0-9_-]{1,128}$/;
+export { toSafeId, serializeWorkout, deserializeWorkout, serializeTemplate };
+
 const BATCH_LIMIT = 400;
 
-export function toSafeId(id: string, prefix = 'w'): string {
-  const raw = String(id || '').trim();
-  if (SAFE_ID.test(raw)) return raw;
-  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-  return cleaned || `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-}
+const TEMPLATE_SEED_VERSION = 2;
+const TEMPLATES_ADDED_IN_V2 = new Set(['template_arms_bicep_hypertrophy', 'template_back_wide_narrow_rows']);
 
-/** Drops undefined / functions and turns NaN into null so Firestore never rejects a write. */
-function plain<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value ?? null));
-}
-
-function finiteNumber(v: unknown): number | undefined {
-  const n = typeof v === 'number' ? v : Number(v);
-  return Number.isFinite(n) ? n : undefined;
-}
-
-function normalizeDate(val: any): string | undefined {
-  if (!val) return undefined;
-  if (typeof val === 'string' && val.trim()) return val;
-  if (typeof val.toDate === 'function') {
-    try { return val.toDate().toISOString(); } catch {}
-  }
-  if (typeof val.seconds === 'number') return new Date(val.seconds * 1000).toISOString();
-  if (val instanceof Date && !isNaN(val.getTime())) return val.toISOString();
-  return undefined;
-}
-
-// ---------------------------------------------------------------------------
-// Serialisation (must satisfy firestore.rules)
-// ---------------------------------------------------------------------------
-
-export function serializeWorkout(uid: string, workout: Workout): Record<string, any> {
-  const id = toSafeId(workout.id, 'w');
-  const out: Record<string, any> = {
-    id,
-    userId: uid,
-    name: String(workout.name || 'Workout Session').trim().slice(0, 120) || 'Workout Session',
-    startedAt: String(workout.startedAt || workout.completedAt || new Date().toISOString()),
-    updatedAt: new Date().toISOString()
-  };
-  if (workout.completedAt) out.completedAt = String(workout.completedAt);
-  const duration = finiteNumber(workout.durationSeconds);
-  if (duration !== undefined) out.durationSeconds = duration;
-  const volume = finiteNumber(workout.totalVolumeKg);
-  if (volume !== undefined) out.totalVolumeKg = volume;
-  const sets = finiteNumber(workout.totalSets);
-  if (sets !== undefined) out.totalSets = sets;
-  if (workout.notes) out.notes = String(workout.notes).slice(0, 2000);
-  out.exercises = plain(Array.isArray(workout.exercises) ? workout.exercises : []).slice(0, 100);
-  if (Array.isArray(workout.musclesTrained)) out.musclesTrained = plain(workout.musclesTrained).slice(0, 50);
-
-  // Carry any other simple top-level fields the app stores on workouts (e.g. rating, mood)
-  // (fields with a type enforced by firestore.rules are handled above and never copied raw)
-  const typedFields = new Set([
-    'id', 'userId', 'name', 'startedAt', 'completedAt', 'durationSeconds', 'totalVolumeKg',
-    'totalSets', 'notes', 'exercises', 'musclesTrained', 'createdAt', 'updatedAt'
-  ]);
-  for (const [k, v] of Object.entries(workout)) {
-    if (typedFields.has(k) || k in out || v === undefined || v === null) continue;
-    if (typeof v === 'string') out[k] = v.slice(0, 2000);
-    else if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
-    else if (typeof v === 'boolean') out[k] = v;
-  }
-  return out;
-}
-
-export function deserializeWorkout(id: string, data: DocumentData): Workout | null {
-  const w: any = { ...data, id: data.id || id };
-  w.startedAt = normalizeDate(data.startedAt) || normalizeDate(data.completedAt);
-  w.completedAt = normalizeDate(data.completedAt);
-  if (!w.completedAt) delete w.completedAt;
-  if (!Array.isArray(w.exercises)) w.exercises = [];
-  return isGenuineWorkout(w) ? (w as Workout) : null;
-}
-
-function serializeTemplate(uid: string, t: WorkoutTemplate): Record<string, any> {
-  const out: Record<string, any> = plain(t);
-  out.id = toSafeId(t.id, 'tpl');
-  out.userId = uid;
-  out.name = String(t.name || 'Template').trim().slice(0, 120) || 'Template';
-  if (typeof out.description === 'string') out.description = out.description.slice(0, 1000);
-  if (typeof out.category === 'string') out.category = out.category.slice(0, 64);
-  if (typeof out.splitType === 'string') out.splitType = out.splitType.slice(0, 64);
-  if (Array.isArray(out.exercises)) out.exercises = out.exercises.slice(0, 50);
-  out.updatedAt = new Date().toISOString();
-  return out;
-}
-
-function defaultTemplatesFor(uid: string): WorkoutTemplate[] {
-  return WORKOUT_TEMPLATES.map(t => ({ ...t, id: `tpl_${uid.slice(0, 40)}_${t.id}`, userId: uid }));
+function defaultTemplateFor(uid: string, t: WorkoutTemplate): WorkoutTemplate {
+  return { ...t, id: `tpl_${uid.slice(0, 40)}_${t.id}`, userId: uid };
 }
 
 // ---------------------------------------------------------------------------
@@ -129,7 +52,8 @@ function defaultTemplatesFor(uid: string): WorkoutTemplate[] {
 // ---------------------------------------------------------------------------
 
 export interface AthleteSnapshotHandlers {
-  onWorkouts: (workouts: Workout[], fromCache: boolean) => void;
+  /** confirmedIds: workouts the cloud is known to have (or have had), not just saves waiting on this device */
+  onWorkouts: (workouts: Workout[], fromCache: boolean, confirmedIds: string[]) => void;
   onTemplates: (templates: WorkoutTemplate[]) => void;
   onAccount: (account: { profile: UserProfile | null; username?: string } | null) => void;
   onError: (err: Error) => void;
@@ -144,9 +68,10 @@ export function subscribeToAthleteData(uid: string, h: AthleteSnapshotHandlers):
         const list: Workout[] = [];
         snap.forEach(d => {
           const w = deserializeWorkout(d.id, d.data());
-          if (w) list.push(w);
+          if (w && !isDemoWorkoutId(w.id)) list.push(w);
         });
-        h.onWorkouts(sortWorkoutsNewestFirst(list), snap.metadata.fromCache);
+        const confirmedIds = snap.docs.filter(d => !d.metadata.hasPendingWrites).map(d => d.id);
+        h.onWorkouts(sortWorkoutsNewestFirst(list), snap.metadata.fromCache, confirmedIds);
       },
       err => h.onError(err)
     ),
@@ -182,21 +107,23 @@ export function subscribeToAthleteData(uid: string, h: AthleteSnapshotHandlers):
  * Creates the athlete's account doc + default templates the first time they sign in.
  * Only creates when the *server* confirms nothing exists, so a device that happens to be
  * offline can never overwrite an existing cloud profile with defaults.
+ * Returns false if the server couldn't be reached; true means the account has a profile.
  */
 export async function ensureAthleteAccount(
   uid: string,
   email: string,
   username: string,
   initialProfile?: Partial<UserProfile>
-): Promise<void> {
+): Promise<boolean> {
   const ref = doc(db, 'users', uid);
   let snap;
   try {
     snap = await getDocFromServer(ref);
   } catch {
-    return; // offline: try again next time the app opens
+    return false; // offline: try again later
   }
 
+  username = String(username || 'Athlete').slice(0, 100);
   const now = new Date().toISOString();
   if (!snap.exists() || !snap.data()?.profile) {
     const profile: UserProfile = {
@@ -207,40 +134,87 @@ export async function ensureAthleteAccount(
       updatedAt: now,
       autoCreatedAt: now // created by the app, not edited by the athlete yet
     } as UserProfile;
-    await setDoc(
-      ref,
-      plain({ id: uid, email, username, profile, createdAt: snap.data()?.createdAt || now, updatedAt: now }),
-      { merge: true }
-    );
+    // Checked again as it is written: a profile saved meanwhile must never be replaced by this one.
+    await runTransaction(db, async tx => {
+      const latest = await tx.get(ref);
+      if (latest.data()?.profile) return;
+      tx.set(
+        ref,
+        plain({ id: uid, email, username, profile, createdAt: latest.data()?.createdAt || now, updatedAt: now }),
+        { merge: true }
+      );
+    });
   }
 
-  if (!snap.exists() || !snap.data()?.templatesSeededAt) {
-    const existingTemplates = await getDocsFromServer(collection(db, 'users', uid, 'templates')).catch(() => null);
-    if (existingTemplates && existingTemplates.empty) {
-      const batch = writeBatch(db);
-      for (const t of defaultTemplatesFor(uid)) {
-        batch.set(doc(db, 'users', uid, 'templates', toSafeId(t.id, 'tpl')), serializeTemplate(uid, t));
-      }
-      batch.set(ref, { templatesSeededAt: now }, { merge: true });
-      await batch.commit();
-    } else if (existingTemplates) {
-      await setDoc(ref, { templatesSeededAt: now }, { merge: true });
+  // Each default template is offered once per account, so one the athlete deletes stays deleted.
+  const seededBefore = Boolean(snap.data()?.templatesSeededAt);
+  const seedVersion = Number(snap.data()?.templatesSeedVersion) || (seededBefore ? 1 : 0);
+  if (seedVersion < TEMPLATE_SEED_VERSION) {
+    const existing = await getDocsFromServer(collection(db, 'users', uid, 'templates'));
+    const ids = new Set(existing.docs.map(d => d.id));
+    const names = new Set(existing.docs.map(d => String(d.data().name || '').trim().toLowerCase()));
+    const batch = writeBatch(db);
+    for (const t of WORKOUT_TEMPLATES) {
+      if (seededBefore && !TEMPLATES_ADDED_IN_V2.has(t.id)) continue;
+      const mine = defaultTemplateFor(uid, t);
+      const id = toSafeId(mine.id, 'tpl');
+      if (ids.has(id) || ids.has(t.id) || names.has(t.name.trim().toLowerCase())) continue;
+      batch.set(doc(db, 'users', uid, 'templates', id), serializeTemplate(uid, mine));
     }
+    batch.set(
+      ref,
+      { templatesSeedVersion: TEMPLATE_SEED_VERSION, ...(seededBefore ? {} : { templatesSeededAt: now }) },
+      { merge: true }
+    );
+    await batch.commit();
   }
+  return true;
 }
 
 // ---------------------------------------------------------------------------
 // Writes. These resolve once the server confirms; the local cache updates instantly.
 // ---------------------------------------------------------------------------
 
-export async function saveWorkout(uid: string, workout: Workout): Promise<Workout> {
+/**
+ * mustExist: for a workout the cloud already had. The save is then refused with 'not-found' if
+ * another device deleted it, even when it waited in Firestore's offline queue meanwhile. A
+ * plain save would bring the deleted workout back.
+ */
+export async function saveWorkout(uid: string, workout: Workout, mustExist = false): Promise<Workout> {
   const data = serializeWorkout(uid, workout);
-  await setDoc(doc(db, 'users', uid, 'workouts', data.id), data);
+  const ref = doc(db, 'users', uid, 'workouts', data.id);
+  if (mustExist) {
+    // Same result as replacing the document: fields it no longer has are removed.
+    const before = await getDocFromCache(ref).catch(() => null);
+    const changes: Record<string, any> = { ...data };
+    for (const key of Object.keys(before?.data() || {})) if (!(key in data)) changes[key] = deleteField();
+    const { id, ...rest } = changes;
+    const more = Object.entries(rest).flatMap(([key, value]) => [new FieldPath(key), value]);
+    await updateDoc(ref, new FieldPath('id'), id, ...more);
+  } else {
+    await setDoc(ref, data);
+  }
   return { ...workout, id: data.id, userId: uid };
+}
+
+/**
+ * Whether the cloud has a workout, and when that copy was last saved.
+ * Asks the server; throws if it can't be reached. A write still queued on this device shows
+ * up in reads before the cloud has accepted it, so wait for the cloud's answer first.
+ */
+export async function fetchWorkoutStatus(uid: string, workoutId: string): Promise<{ exists: boolean; updatedAt?: string }> {
+  const ref = doc(db, 'users', uid, 'workouts', toSafeId(workoutId));
+  let snap = await getDocFromServer(ref);
+  if (snap.metadata.hasPendingWrites) {
+    await waitForPendingWrites(db);
+    snap = await getDocFromServer(ref);
+  }
+  return { exists: snap.exists(), updatedAt: normalizeDate(snap.data()?.updatedAt) };
 }
 
 export async function saveWorkouts(uid: string, workouts: Workout[]): Promise<number> {
   let written = 0;
+  const commits: Promise<void>[] = []; // all queued before waiting, so none is lost if the app closes offline
   for (let i = 0; i < workouts.length; i += BATCH_LIMIT) {
     const batch = writeBatch(db);
     for (const w of workouts.slice(i, i + BATCH_LIMIT)) {
@@ -249,8 +223,9 @@ export async function saveWorkouts(uid: string, workouts: Workout[]): Promise<nu
       batch.set(doc(db, 'users', uid, 'workouts', data.id), data);
       written++;
     }
-    await batch.commit();
+    commits.push(batch.commit());
   }
+  await Promise.all(commits);
   return written;
 }
 
@@ -261,11 +236,13 @@ export async function deleteWorkout(uid: string, workoutId: string): Promise<voi
 async function deleteCollection(uid: string, name: string, keep?: (d: DocumentData, id: string) => boolean): Promise<number> {
   const snap = await getDocs(collection(db, 'users', uid, name));
   const targets = snap.docs.filter(d => !keep || !keep(d.data(), d.id));
+  const commits: Promise<void>[] = []; // all queued before waiting, so none is lost if the app closes offline
   for (let i = 0; i < targets.length; i += BATCH_LIMIT) {
     const batch = writeBatch(db);
     targets.slice(i, i + BATCH_LIMIT).forEach(d => batch.delete(d.ref));
-    await batch.commit();
+    commits.push(batch.commit());
   }
+  await Promise.all(commits);
   return targets.length;
 }
 
@@ -389,6 +366,7 @@ export async function importLegacyDeviceData(uid: string, email: string): Promis
   const sameAthlete = Boolean(oldUid) && (oldUid === uid || (oldEmail !== '' && oldEmail === email.toLowerCase()));
 
   let imported = 0;
+  let movedIds: string[] = [];
   if (sameAthlete && oldUid !== 'usr_guest_demo') {
     const suffix = oldUid.replace(/[^a-zA-Z0-9_-]/g, '_');
     const [legacyWorkouts, legacyProfile] = await Promise.all([
@@ -398,17 +376,25 @@ export async function importLegacyDeviceData(uid: string, email: string): Promis
 
     const cloud = await getDocsFromServer(collection(db, 'users', uid, 'workouts'));
     const cloudIds = new Set(cloud.docs.map(d => d.id));
-    const missing = (Array.isArray(legacyWorkouts) ? legacyWorkouts : []).filter(
-      (w: any) => isGenuineWorkout(w) && !cloudIds.has(toSafeId(w.id))
-    );
+    // Ids brought in before and no longer in the cloud were deleted here: leave them deleted.
+    const moved = new Set<string>(Array.isArray(account.data()?.legacyMovedIds) ? account.data()!.legacyMovedIds : []);
+    const onDevice: Workout[] = (Array.isArray(legacyWorkouts) ? legacyWorkouts : [])
+      .map(withReadableDates)
+      .filter((w: any) => isGenuineWorkout(w) && !isDemoWorkoutId(w.id));
+    const missing = onDevice.filter(w => !cloudIds.has(toSafeId(w.id)) && !moved.has(toSafeId(w.id)));
     if (missing.length > 0) imported = await saveWorkouts(uid, missing);
+    movedIds = onDevice.map(w => toSafeId(w.id));
 
     if (legacyProfile && typeof legacyProfile === 'object' && !account.data()?.profile) {
       await saveProfile(uid, email, { ...DEFAULT_USER_PROFILE, ...legacyProfile });
     }
   }
 
-  await setDoc(accountRef, { legacyImportedAt: new Date().toISOString() }, { merge: true });
+  await setDoc(
+    accountRef,
+    { legacyImportedAt: new Date().toISOString(), ...(movedIds.length ? { legacyMovedIds: arrayUnion(...movedIds) } : {}) },
+    { merge: true }
+  );
   return imported;
 }
 
@@ -421,7 +407,8 @@ export async function fetchAccountFromServer(uid: string): Promise<{
   workouts: Workout[];
   templates: WorkoutTemplate[];
   profile: UserProfile | null;
-  legacyServerImportedAt: string | null;
+  /** old server name -> when its transfer finished */
+  legacyServerSources: Record<string, string>;
   legacyMovedIds: string[];
   hasChat: boolean;
 }> {
@@ -436,34 +423,45 @@ export async function fetchAccountFromServer(uid: string): Promise<{
     const w = deserializeWorkout(d.id, d.data());
     if (w) list.push(w);
   });
-  const data = account.exists() ? account.data() : {};
+  const data: DocumentData = account.exists() ? account.data() : {};
+  let legacyServerSources: Record<string, string> = data.legacyServerSources || {};
+  if (Object.keys(legacyServerSources).length === 0 && data.legacyServerImportedAt) {
+    legacyServerSources = { aistudio: data.legacyServerImportedAt }; // moved before there was more than one
+  }
   return {
     workouts: list,
     templates: templates.docs.map(d => ({ ...(d.data() as WorkoutTemplate), id: d.data().id || d.id })),
     profile: data.profile ? ({ ...DEFAULT_USER_PROFILE, ...data.profile } as UserProfile) : null,
-    legacyServerImportedAt: data.legacyServerImportedAt || null,
+    legacyServerSources,
     legacyMovedIds: Array.isArray(data.legacyMovedIds) ? data.legacyMovedIds.filter((x: unknown) => typeof x === 'string') : [],
     hasChat: Boolean(chat?.exists() && Array.isArray(chat.data().messages) && chat.data().messages.length > 0)
   };
 }
 
 /**
- * Records a finished transfer. movedIds lists every workout ever brought over, so a later
- * re-check adds only workouts that are new on the previous version and never brings back
- * one the athlete deleted here.
+ * Records a finished transfer from one old server. movedIds lists every workout it had, so a
+ * later re-check adds only workouts that are new there and never brings back one the athlete
+ * deleted here. Ids are only ever added to the list: other imports write to it too.
  */
-export async function markLegacyServerImported(
+export async function markLegacySourceImported(
   uid: string,
+  source: string,
   summary: Record<string, number | boolean>,
-  movedIds: string[] = [],
-  recheck = false
+  movedIds: string[],
+  firstTime: boolean
 ): Promise<void> {
   const now = new Date().toISOString();
   await setDoc(
     doc(db, 'users', uid),
-    recheck
-      ? { legacyServerCheckedAt: now, legacyServerRecheck: summary, legacyMovedIds: movedIds }
-      : { legacyServerImportedAt: now, legacyServerCheckedAt: now, legacyServerImport: summary, legacyMovedIds: movedIds },
+    {
+      legacyServerCheckedAt: now,
+      ...(firstTime
+        ? { legacyServerSources: { [source]: now }, legacyServerImport: { [source]: summary } }
+        : { legacyServerRecheck: { [source]: summary } }),
+      // From before there was more than one old server, when it meant this one was done
+      ...(firstTime && source === 'aistudio' ? { legacyServerImportedAt: now } : {}),
+      ...(movedIds.length ? { legacyMovedIds: arrayUnion(...movedIds) } : {})
+    },
     { merge: true }
   );
 }

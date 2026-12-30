@@ -6,11 +6,13 @@ import { auth } from '../../lib/firebase';
 import { storageVault } from '../../lib/storageVault';
 import { THEME_PALETTES, ThemePaletteId, getSavedThemePalette, applyThemePalette } from '../../lib/theme';
 import { nativeHaptics } from '../../lib/nativeBridge';
+import { ProfileEdits, changedProfileFields, profileFormValues, toggleMuscle } from './profileForm';
 import { X, User, Settings, ShieldAlert, RotateCcw, Check, Sparkles, Download, Upload, RefreshCw, ShieldCheck, Cloud, Calendar, Cake, Palette } from 'lucide-react';
 
 interface ProfileModalProps {
   profile: UserProfile;
-  onSave: (profile: Partial<UserProfile>) => void;
+  /** Rejects with a message to show when the changes couldn't be saved. */
+  onSave: (changes: Partial<UserProfile>) => Promise<void>;
   onResetData: (mode: 'seed' | 'empty') => void;
   onReloadData?: () => void;
   onClose: () => void;
@@ -25,16 +27,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   onClose,
   isGuest = false
 }) => {
-  const [name, setName] = useState(profile.name);
-  const [birthday, setBirthday] = useState(profile.birthday || '');
-  const [weightUnit, setWeightUnit] = useState<'kg' | 'lbs'>(profile.weightUnit || 'kg');
-  const [experienceLevel, setExperienceLevel] = useState(profile.experienceLevel || 'intermediate');
-  const [trainingDaysPerWeek, setTrainingDaysPerWeek] = useState(profile.trainingDaysPerWeek || 4);
-  const [primaryGoal, setPrimaryGoal] = useState(profile.primaryGoal || 'hypertrophy');
-  const [focusMuscles, setFocusMuscles] = useState<MuscleId[]>(profile.focusMuscles || []);
-  const [themePalette, setThemePalette] = useState<ThemePaletteId>(
-    (profile.themePalette as ThemePaletteId) || getSavedThemePalette()
-  );
+  // Only the person's own edits are kept here. Everything else shows the newest profile, so a
+  // profile that arrives while the form is open fills in the fields they haven't touched.
+  const [edits, setEdits] = useState<ProfileEdits>({});
+  const { name, birthday, weightUnit, experienceLevel, trainingDaysPerWeek, primaryGoal, focusMuscles, themePalette } =
+    profileFormValues(profile, edits, getSavedThemePalette());
+  const edit = (change: ProfileEdits) => setEdits(prev => ({ ...prev, ...change }));
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -59,19 +58,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   };
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  React.useEffect(() => {
-    setName(profile.name || '');
-    setBirthday(profile.birthday || '');
-    setWeightUnit(profile.weightUnit || 'kg');
-    setExperienceLevel(profile.experienceLevel || 'intermediate');
-    setTrainingDaysPerWeek(profile.trainingDaysPerWeek || 4);
-    setPrimaryGoal(profile.primaryGoal || 'hypertrophy');
-    setFocusMuscles(profile.focusMuscles || []);
-    setThemePalette((profile.themePalette as ThemePaletteId) || getSavedThemePalette());
-  }, [profile]);
-
   const handleSelectPalette = (id: ThemePaletteId) => {
-    setThemePalette(id);
+    edit({ themePalette: id });
     applyThemePalette(id);
     nativeHaptics.selection();
   };
@@ -90,9 +78,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   }, [birthday]);
 
   const handleToggleFocusMuscle = (id: MuscleId) => {
-    setFocusMuscles(prev =>
-      prev.includes(id) ? prev.filter(m => m !== id) : [...prev, id]
-    );
+    setEdits(prev => toggleMuscle(profile, prev, id));
   };
 
   const handleExportBackup = async () => {
@@ -156,19 +142,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     }
   };
 
-  const handleSave = () => {
-    onSave({
-      name: name.trim(),
-      birthday: birthday.trim(),
-      weightUnit,
-      preferredUnit: weightUnit,
-      experienceLevel: experienceLevel as any,
-      trainingDaysPerWeek: Number(trainingDaysPerWeek) || 4,
-      primaryGoal: primaryGoal as any,
-      focusMuscles,
-      themePalette
-    });
-    onClose();
+  const handleSave = async () => {
+    setSaveError(null);
+    const changes = changedProfileFields(profile, edits);
+    try {
+      if (Object.keys(changes).length) await onSave(changes);
+      onClose();
+    } catch (err: any) {
+      setSaveError(`Couldn't save profile: ${err?.message || 'unknown error'}`);
+    }
   };
 
   return (
@@ -201,7 +183,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               <input
                 type="text"
                 value={name}
-                onChange={e => setName(e.target.value)}
+                onChange={e => edit({ name: e.target.value })}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-semibold text-sm focus:ring-2 focus:ring-blue-500"
               />
             </div>
@@ -221,7 +203,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 type="date"
                 value={birthday}
                 max={new Date().toISOString().slice(0, 10)}
-                onChange={e => setBirthday(e.target.value)}
+                onChange={e => edit({ birthday: e.target.value })}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-semibold text-sm focus:ring-2 focus:ring-blue-500"
               />
             </div>
@@ -235,7 +217,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               </label>
               <select
                 value={primaryGoal}
-                onChange={e => setPrimaryGoal(e.target.value as any)}
+                onChange={e => edit({ primaryGoal: e.target.value as any })}
                 className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-medium capitalize"
               >
                 <option value="hypertrophy">Hypertrophy (Muscle Growth)</option>
@@ -251,7 +233,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               </label>
               <select
                 value={experienceLevel}
-                onChange={e => setExperienceLevel(e.target.value as any)}
+                onChange={e => edit({ experienceLevel: e.target.value as any })}
                 className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-medium capitalize"
               >
                 <option value="beginner">Beginner (&lt; 1 yr)</option>
@@ -272,7 +254,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   <button
                     key={d}
                     type="button"
-                    onClick={() => setTrainingDaysPerWeek(d)}
+                    onClick={() => edit({ trainingDaysPerWeek: d })}
                     className={`flex-1 py-2 rounded-xl font-bold ${
                       trainingDaysPerWeek === d
                         ? 'bg-blue-600 text-white'
@@ -294,7 +276,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   <button
                     key={u}
                     type="button"
-                    onClick={() => setWeightUnit(u)}
+                    onClick={() => edit({ weightUnit: u })}
                     className={`flex-1 py-2 rounded-xl font-bold uppercase ${
                       weightUnit === u
                         ? 'bg-blue-600 text-white'
@@ -534,6 +516,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             </div>
           </div>
         </div>
+
+        {saveError && (
+          <div role="alert" className="mx-4 mb-3 p-2.5 rounded-xl text-[11px] font-medium border bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900/50 text-rose-700 dark:text-rose-300">
+            {saveError}
+          </div>
+        )}
 
         {/* Footer */}
         <div className="p-4 bg-slate-50 dark:bg-slate-800/50 border-t border-slate-100 dark:border-slate-800 flex justify-end gap-2">

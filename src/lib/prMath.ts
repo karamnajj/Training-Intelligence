@@ -1,5 +1,5 @@
 import { Workout, WorkoutExercise, WorkoutSet, PersonalRecord } from '../types';
-import { isBodyweightExercise } from './exerciseDatabase';
+import { canonicalExerciseId, isBodyweightExercise } from './exerciseDatabase';
 
 export interface SetPRInfo {
   isPR: boolean;
@@ -63,6 +63,7 @@ export function computeAllWorkoutsPRs(workouts: Workout[]): Map<string, WorkoutP
     for (const ex of w.exercises || []) {
       const exId = ex.exerciseId;
       const exName = ex.exerciseName || exId;
+      const bestsId = canonicalExerciseId(exId); // renamed exercises share one history
       const setsArr = normalizeSets(ex.sets);
 
       for (let sIdx = 0; sIdx < setsArr.length; sIdx++) {
@@ -83,7 +84,7 @@ export function computeAllWorkoutsPRs(workouts: Workout[]): Map<string, WorkoutP
 
         if (!isBW && weight > 0) {
           // Weighted exercise set
-          const prevMaxWeight = maxWeightMap.get(exId);
+          const prevMaxWeight = maxWeightMap.get(bestsId);
           if (prevMaxWeight === undefined) {
             // First time establishing a baseline for this exercise: do NOT mark as PR
             isWeightPR = false;
@@ -93,10 +94,10 @@ export function computeAllWorkoutsPRs(workouts: Workout[]): Map<string, WorkoutP
           }
 
           // Check rep PR at this weight (only if historical baseline exists and not already a weight PR)
-          let repsMap = maxRepsAtWeightMap.get(exId);
+          let repsMap = maxRepsAtWeightMap.get(bestsId);
           if (!repsMap) {
             repsMap = new Map<number, number>();
-            maxRepsAtWeightMap.set(exId, repsMap);
+            maxRepsAtWeightMap.set(bestsId, repsMap);
           }
           const prevMaxRepsAtWeight = repsMap.get(weight);
 
@@ -107,14 +108,14 @@ export function computeAllWorkoutsPRs(workouts: Workout[]): Map<string, WorkoutP
 
           // Update running bests
           if (prevMaxWeight === undefined || weight > prevMaxWeight) {
-            maxWeightMap.set(exId, weight);
+            maxWeightMap.set(bestsId, weight);
           }
           if (prevMaxRepsAtWeight === undefined || reps > prevMaxRepsAtWeight) {
             repsMap.set(weight, reps);
           }
         } else {
           // Bodyweight exercise set (0kg added)
-          const prevMaxBwReps = maxBwRepsMap.get(exId);
+          const prevMaxBwReps = maxBwRepsMap.get(bestsId);
           if (prevMaxBwReps === undefined) {
             // First time establishing bodyweight baseline: do NOT mark as PR
             isRepPR = false;
@@ -124,7 +125,7 @@ export function computeAllWorkoutsPRs(workouts: Workout[]): Map<string, WorkoutP
           }
 
           if (prevMaxBwReps === undefined || reps > prevMaxBwReps) {
-            maxBwRepsMap.set(exId, reps);
+            maxBwRepsMap.set(bestsId, reps);
           }
         }
 
@@ -207,9 +208,14 @@ export function checkActiveSetPR(
   let historicalMaxRepsAtWeight = 0;
   let hasAnyHistoricalData = false;
 
+  const canonicalId = canonicalExerciseId(exerciseId);
+  const normalizedExName = (exerciseName || '').trim().toLowerCase();
+
   for (const pw of previousWorkouts || []) {
     for (const ex of pw.exercises || []) {
-      if (ex.exerciseId !== exerciseId) continue;
+      const idMatches = canonicalExerciseId(ex.exerciseId) === canonicalId;
+      const nameMatches = Boolean(normalizedExName && ex.exerciseName?.trim().toLowerCase() === normalizedExName);
+      if (!idMatches && !nameMatches) continue;
       const setsArr = normalizeSets(ex.sets);
       for (const s of setsArr) {
         if (!s || !s.completed) continue;

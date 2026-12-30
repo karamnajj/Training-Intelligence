@@ -2,7 +2,7 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // --- 0. Global Safety Net ---
+    // --- 0. Global Safety Net (Default Deny) ---
     match /{document=**} {
       allow read, write: if false;
     }
@@ -28,58 +28,78 @@ service cloud.firestore {
       return resource.data;
     }
 
+    // Everything any shipped version of the app writes on an account document
+    function accountFields() {
+      return ['id', 'email', 'username', 'profile', 'createdAt', 'updatedAt',
+        'templatesSeededAt', 'templatesSeedVersion', 'legacyImportedAt',
+        'legacyServerImportedAt', 'legacyServerCheckedAt', 'legacyServerImport',
+        'legacyServerRecheck', 'legacyServerSources', 'legacyMovedIds'];
+    }
+
     // --- Entity Validators ---
+    // Email/password users never verify their address, so ownership (not verification) is
+    // what is required everywhere. Workouts and templates carry fields from older versions,
+    // so they are limited in number of fields rather than to a list of names.
     function isValidUser(data) {
       return data.keys().hasAll(['id', 'email', 'username']) &&
-        data.id is string && data.id.size() <= 128 &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
         data.email is string && data.email.size() <= 256 &&
         data.username is string && data.username.size() <= 100 &&
-        (!('profile' in data) || data.profile is map) &&
+        (!('profile' in data) || (data.profile is map && data.profile.keys().size() <= 100)) &&
+        (!('templatesSeededAt' in data) || (data.templatesSeededAt is string && data.templatesSeededAt.size() <= 64)) &&
+        (!('templatesSeedVersion' in data) || data.templatesSeedVersion is number) &&
+        (!('legacyImportedAt' in data) || (data.legacyImportedAt is string && data.legacyImportedAt.size() <= 64)) &&
+        (!('legacyServerImportedAt' in data) || (data.legacyServerImportedAt is string && data.legacyServerImportedAt.size() <= 64)) &&
+        (!('legacyServerCheckedAt' in data) || (data.legacyServerCheckedAt is string && data.legacyServerCheckedAt.size() <= 64)) &&
+        (!('legacyServerImport' in data) || data.legacyServerImport is map) &&
+        (!('legacyServerRecheck' in data) || data.legacyServerRecheck is map) &&
+        (!('legacyServerSources' in data) || data.legacyServerSources is map) &&
+        (!('legacyMovedIds' in data) || data.legacyMovedIds is list) &&
         (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
         (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
     function isValidWorkout(data) {
       return data.keys().hasAll(['id', 'userId', 'name', 'startedAt']) &&
-        data.id is string && data.id.size() <= 128 &&
-        data.userId is string && data.userId.size() <= 128 &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
         data.name is string && data.name.size() > 0 && data.name.size() <= 120 &&
-        data.startedAt is string && data.startedAt.size() <= 64 &&
+        data.startedAt is string && data.startedAt.size() > 0 && data.startedAt.size() <= 64 &&
         (!('completedAt' in data) || (data.completedAt is string && data.completedAt.size() <= 64)) &&
-        (!('durationSeconds' in data) || data.durationSeconds is number) &&
-        (!('totalVolumeKg' in data) || data.totalVolumeKg is number) &&
-        (!('totalSets' in data) || data.totalSets is number) &&
+        (!('durationSeconds' in data) || (data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 864000)) &&
+        (!('totalVolumeKg' in data) || (data.totalVolumeKg is number && data.totalVolumeKg >= 0 && data.totalVolumeKg <= 10000000)) &&
+        (!('totalSets' in data) || (data.totalSets is number && data.totalSets >= 0 && data.totalSets <= 1000)) &&
         (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000)) &&
-        (!('exercises' in data) || (data.exercises is list && data.exercises.size() <= 100)) &&
-        (!('musclesTrained' in data) || (data.musclesTrained is list && data.musclesTrained.size() <= 50)) &&
+        (!('exercises' in data) || (data.exercises is list && data.exercises.size() <= 100 && (data.exercises.size() == 0 || data.exercises[0] is map))) &&
+        (!('musclesTrained' in data) || (data.musclesTrained is list && data.musclesTrained.size() <= 50 && (data.musclesTrained.size() == 0 || data.musclesTrained[0] is string))) &&
         (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
         (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
     function isValidTemplate(data) {
       return data.keys().hasAll(['id', 'userId', 'name']) &&
-        data.id is string && data.id.size() <= 128 &&
-        data.userId is string && data.userId.size() <= 128 &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
         data.name is string && data.name.size() > 0 && data.name.size() <= 120 &&
         (!('description' in data) || (data.description is string && data.description.size() <= 1000)) &&
         (!('category' in data) || (data.category is string && data.category.size() <= 64)) &&
         (!('splitType' in data) || (data.splitType is string && data.splitType.size() <= 64)) &&
-        (!('exercises' in data) || (data.exercises is list && data.exercises.size() <= 50)) &&
+        (!('exercises' in data) || (data.exercises is list && data.exercises.size() <= 50 && (data.exercises.size() == 0 || data.exercises[0] is map))) &&
         (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
         (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
     function isValidRecord(data) {
       return data.keys().hasAll(['id', 'userId', 'exerciseId']) &&
-        data.id is string && data.id.size() <= 128 &&
-        data.userId is string && data.userId.size() <= 128 &&
-        data.exerciseId is string && data.exerciseId.size() <= 128 &&
-        (!('weightKg' in data) || data.weightKg is number) &&
-        (!('maxWeightKg' in data) || data.maxWeightKg is number) &&
-        (!('reps' in data) || data.reps is number) &&
-        (!('maxReps' in data) || data.maxReps is number) &&
-        (!('estimated1RM' in data) || data.estimated1RM is number) &&
-        (!('estimated1RMKg' in data) || data.estimated1RMKg is number) &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+        data.exerciseId is string && data.exerciseId.size() > 0 && data.exerciseId.size() <= 128 &&
+        (!('weightKg' in data) || (data.weightKg is number && data.weightKg >= 0 && data.weightKg <= 10000)) &&
+        (!('maxWeightKg' in data) || (data.maxWeightKg is number && data.maxWeightKg >= 0 && data.maxWeightKg <= 10000)) &&
+        (!('reps' in data) || (data.reps is number && data.reps >= 0 && data.reps <= 10000)) &&
+        (!('maxReps' in data) || (data.maxReps is number && data.maxReps >= 0 && data.maxReps <= 10000)) &&
+        (!('estimated1RM' in data) || (data.estimated1RM is number && data.estimated1RM >= 0 && data.estimated1RM <= 20000)) &&
+        (!('estimated1RMKg' in data) || (data.estimated1RMKg is number && data.estimated1RMKg >= 0 && data.estimated1RMKg <= 20000)) &&
         (!('exerciseName' in data) || (data.exerciseName is string && data.exerciseName.size() <= 128)) &&
         (!('workoutId' in data) || (data.workoutId is string && data.workoutId.size() <= 128)) &&
         (!('achievedAt' in data) || (data.achievedAt is string && data.achievedAt.size() <= 64)) &&
@@ -87,32 +107,54 @@ service cloud.firestore {
         (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
-    // --- Health / Connection Test Probe (Authenticated Only) ---
+    // --- Health / Connection Test Probe (read-only) ---
     match /test/{testId} {
-      allow read, write: if isSignedIn();
+      allow get: if testId == 'connection';
+      allow list, write: if false;
     }
 
-    // --- Users Collection ---
+    // --- Users Collection (strict owner isolation) ---
     match /users/{userId} {
-      allow get: if isOwner(userId);
-      allow create: if isOwner(userId) && isValidId(userId) && isValidUser(incoming()) && incoming().id == userId;
-      allow update: if isOwner(userId) && isValidId(userId) && isValidUser(incoming()) && incoming().id == existing().id;
-      allow delete: if isOwner(userId);
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUser(incoming()) &&
+        incoming().keys().hasOnly(accountFields()) &&
+        incoming().id == userId;
+      allow update: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUser(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(accountFields()) &&
+        incoming().id == userId;
+      allow delete: if isValidId(userId) && isOwner(userId);
 
       // Workouts Subcollection
       match /workouts/{workoutId} {
-        allow get, list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(workoutId) && isValidWorkout(incoming()) && incoming().userId == userId && incoming().id == workoutId;
-        allow update: if isOwner(userId) && isValidId(workoutId) && isValidWorkout(incoming()) && incoming().userId == existing().userId && incoming().id == existing().id;
-        allow delete: if isOwner(userId) && isValidId(workoutId);
+        allow get: if isValidId(userId) && isValidId(workoutId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create, update: if isValidId(userId) &&
+          isValidId(workoutId) &&
+          isOwner(userId) &&
+          isValidWorkout(incoming()) &&
+          incoming().keys().size() <= 60 &&
+          incoming().id == workoutId &&
+          incoming().userId == userId;
+        allow delete: if isValidId(userId) && isValidId(workoutId) && isOwner(userId);
       }
 
       // Templates Subcollection
       match /templates/{templateId} {
-        allow get, list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(templateId) && isValidTemplate(incoming()) && incoming().userId == userId && incoming().id == templateId;
-        allow update: if isOwner(userId) && isValidId(templateId) && isValidTemplate(incoming()) && incoming().userId == existing().userId && incoming().id == existing().id;
-        allow delete: if isOwner(userId) && isValidId(templateId);
+        allow get: if isValidId(userId) && isValidId(templateId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create, update: if isValidId(userId) &&
+          isValidId(templateId) &&
+          isOwner(userId) &&
+          isValidTemplate(incoming()) &&
+          incoming().keys().size() <= 60 &&
+          incoming().id == templateId &&
+          incoming().userId == userId;
+        allow delete: if isValidId(userId) && isValidId(templateId) && isOwner(userId);
       }
 
       // AI Coach chat history (single doc: users/{userId}/chat/history)
@@ -125,12 +167,26 @@ service cloud.firestore {
         allow delete: if isOwner(userId);
       }
 
-      // Personal Records Subcollection
+      // Personal Records Subcollection. This version calculates records instead of storing
+      // them; the previous version, which shares the database, still writes here.
       match /personalRecords/{recordId} {
-        allow get, list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(recordId) && isValidRecord(incoming()) && incoming().userId == userId && incoming().id == recordId;
-        allow update: if isOwner(userId) && isValidId(recordId) && isValidRecord(incoming()) && incoming().userId == existing().userId && incoming().id == existing().id;
-        allow delete: if isOwner(userId) && isValidId(recordId);
+        allow get: if isValidId(userId) && isValidId(recordId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isValidId(userId) &&
+          isValidId(recordId) &&
+          isOwner(userId) &&
+          isValidRecord(incoming()) &&
+          incoming().keys().hasOnly(['id', 'userId', 'exerciseId', 'exerciseName', 'weightKg', 'maxWeightKg', 'reps', 'maxReps', 'estimated1RM', 'estimated1RMKg', 'workoutId', 'achievedAt', 'createdAt', 'updatedAt']) &&
+          incoming().id == recordId &&
+          incoming().userId == request.auth.uid;
+        allow update: if isValidId(userId) &&
+          isValidId(recordId) &&
+          isOwner(userId) &&
+          isValidRecord(incoming()) &&
+          incoming().id == recordId &&
+          incoming().userId == userId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['id', 'userId', 'createdAt', 'exerciseId', 'exerciseName', 'weightKg', 'maxWeightKg', 'reps', 'maxReps', 'estimated1RM', 'estimated1RMKg', 'workoutId', 'achievedAt', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(recordId) && isOwner(userId);
       }
     }
   }
