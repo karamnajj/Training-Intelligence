@@ -1,34 +1,19 @@
-import React, { useState, useMemo, useEffect } from 'react';
-import {
-  Workout,
-  PersonalRecord,
-  WorkoutSet
-} from '../../types';
+import React, { useState, useMemo } from 'react';
+import { Workout, PersonalRecord } from '../../types';
 import {
   ResponsiveContainer,
   AreaChart,
   Area,
-  Line,
   XAxis,
   YAxis,
   Tooltip,
   CartesianGrid,
   ReferenceLine
 } from 'recharts';
-import {
-  X,
-  TrendingUp,
-  Award,
-  Calendar,
-  Layers,
-  Dumbbell,
-  CheckCircle2,
-  Sparkles,
-  ArrowUpRight,
-  Flame
-} from 'lucide-react';
+import { Trophy } from 'lucide-react';
 import { canonicalExerciseId } from '../../lib/exerciseDatabase';
-import { getThemePrimaryHex, getSavedThemePalette } from '../../lib/theme';
+import { Modal } from '../ui/Modal';
+import { btn, muted, recordText, sectionTitle, segment, segments } from '../ui/styles';
 
 interface ExerciseWeightProgressionModalProps {
   exerciseId: string;
@@ -62,20 +47,6 @@ export const ExerciseWeightProgressionModal: React.FC<ExerciseWeightProgressionM
   onClose
 }) => {
   const [metricMode, setMetricMode] = useState<'weight' | '1rm' | 'volume'>('weight');
-
-  // Close on Escape key press
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
-
-  const themeColor = useMemo(() => {
-    const pal = getSavedThemePalette();
-    return getThemePrimaryHex(pal) || '#3b82f6';
-  }, []);
 
   // Compute progression points across all workouts
   const progressionData = useMemo(() => {
@@ -154,7 +125,7 @@ export const ExerciseWeightProgressionModal: React.FC<ExerciseWeightProgressionM
 
         const point: ProgressionPoint = {
           workoutId: w.id,
-          workoutName: w.name || 'Workout Session',
+          workoutName: w.name || 'Workout',
           date: dateObj,
           dateFormatted: dateObj.toLocaleDateString(undefined, {
             month: 'short',
@@ -197,7 +168,7 @@ export const ExerciseWeightProgressionModal: React.FC<ExerciseWeightProgressionM
       if (!hasMatchingPRPoint) {
         pointsMap.set('pr_milestone_' + currentPR.exerciseId, {
           workoutId: currentPR.workoutId || 'pr_milestone',
-          workoutName: 'Verified Personal Record',
+          workoutName: 'Personal record',
           date: prDate,
           dateFormatted: prDate.toLocaleDateString(undefined, {
             month: 'short',
@@ -292,9 +263,6 @@ export const ExerciseWeightProgressionModal: React.FC<ExerciseWeightProgressionM
       ? 'display1RM'
       : 'displayVolume';
 
-  const activeUnitLabel =
-    metricMode === 'volume' ? preferredUnit : preferredUnit;
-
   // Safe Y-axis bounds
   const yDomain = useMemo(() => {
     if (chartData.length === 0) return [0, 100];
@@ -309,379 +277,160 @@ export const ExerciseWeightProgressionModal: React.FC<ExerciseWeightProgressionM
     return [Math.max(0, Math.floor(min - padding)), Math.ceil(max + padding)];
   }, [chartData, activeDataKey]);
 
+  const withUnit = (value: number) => (value > 0 ? `${value.toLocaleString()} ${preferredUnit}` : 'Bodyweight');
+  const change = `${stats.weightDelta > 0 ? '+' : ''}${stats.weightDelta} ${preferredUnit}`;
+  const metrics = [
+    { id: 'weight', name: 'Heaviest set' },
+    { id: '1rm', name: '1RM' },
+    { id: 'volume', name: 'Total lifted' }
+  ] as const;
+
   return (
-    <div
-      className="fixed inset-0 z-[80] flex items-center justify-center p-3 sm:p-4 pt-[max(env(safe-area-inset-top),4.5rem)] pb-[max(env(safe-area-inset-bottom),2rem)] bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-200 overflow-y-auto"
-      onClick={onClose}
+    <Modal
+      title={exerciseName}
+      description={`${stats.totalSessions} ${stats.totalSessions === 1 ? 'workout' : 'workouts'} with this lift`}
+      size="xl"
+      onClose={onClose}
+      dismissible
+      titleId="progression-modal-title"
+      closeId="close-progression-modal-btn"
+      closeLabel="Close lift progress"
+      footer={
+        <div className="flex justify-end">
+          <button id="close-progression-modal-bottom-btn" onClick={onClose} className={btn.secondary}>
+            Close
+          </button>
+        </div>
+      }
     >
-      <div
-        className="relative w-full max-w-3xl bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden my-auto flex flex-col max-h-[min(90vh,calc(100dvh-5.5rem))]"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="progression-modal-title"
-        onClick={e => e.stopPropagation()}
-      >
-        {/* Modal Header */}
-        <div className="sticky top-0 z-10 px-5 py-4 sm:px-6 sm:py-5 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-100 dark:border-slate-800 flex items-start justify-between gap-4 shrink-0">
-          <div>
-            <div className="flex items-center gap-2 mb-1">
-              <span className="p-1 rounded-lg bg-blue-500/10 dark:bg-blue-500/20 text-blue-600 dark:text-blue-400">
-                <TrendingUp className="w-4 h-4" />
-              </span>
-              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                Weight Progression Graph
-              </span>
-              {currentPR && (
-                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-600 dark:text-amber-400 flex items-center gap-1">
-                  <Award className="w-3 h-3" /> PR: {currentPR.maxWeightKg} {preferredUnit}
-                </span>
-              )}
-            </div>
-            <h2 id="progression-modal-title" className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white">
-              {exerciseName}
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Historical working weights logged on the Y axis over session dates on the X axis.
-            </p>
+      <dl className="grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-3 tabular-nums">
+        {[
+          { name: 'First', value: withUnit(stats.initialWeight), detail: '' },
+          { name: 'Latest', value: withUnit(stats.currentWeight), detail: '' },
+          { name: 'Heaviest', value: withUnit(stats.maxWeight), detail: stats.max1RM > 0 ? `1RM about ${stats.max1RM} ${preferredUnit}` : '', record: true },
+          { name: 'Change', value: change, detail: `${stats.pctChange > 0 ? '+' : ''}${stats.pctChange}%` }
+        ].map(({ name, value, detail, record }) => (
+          <div key={name}>
+            <dt className={`text-sm ${muted}`}>{name}</dt>
+            <dd className={`text-xl font-bold ${record ? recordText : ''}`}>{value}</dd>
+            {detail && <dd className={`text-xs ${muted}`}>{detail}</dd>}
           </div>
+        ))}
+      </dl>
 
-          <button
-            id="close-progression-modal-btn"
-            onClick={onClose}
-            className="w-10 h-10 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-200 active:scale-95 transition-all shadow-xs shrink-0 cursor-pointer"
-            aria-label="Close weight progression graph"
-            title="Close"
-          >
-            <X className="w-5 h-5" />
-          </button>
+      {chartData.length === 0 ? (
+        <div className="py-14 text-center">
+          <p className="text-sm font-medium">No workouts with this lift yet</p>
+          <p className={`text-sm ${muted}`}>Log it once and the chart starts here.</p>
         </div>
-
-        {/* Modal Body */}
-        <div className="p-5 sm:p-6 space-y-6 overflow-y-auto flex-1 overscroll-contain">
-          {/* Key Metric Highlights Cards */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/60">
-              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                <Calendar className="w-3.5 h-3.5" /> Initial Weight
-              </span>
-              <p className="mt-1 text-lg sm:text-xl font-black text-slate-900 dark:text-white">
-                {stats.initialWeight > 0 ? `${stats.initialWeight} ${preferredUnit}` : 'Bodyweight'}
-              </p>
-              <span className="text-[10px] text-slate-400">First recorded</span>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/60">
-              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                <Dumbbell className="w-3.5 h-3.5 text-blue-500" /> Current Weight
-              </span>
-              <p className="mt-1 text-lg sm:text-xl font-black text-slate-900 dark:text-white">
-                {stats.currentWeight > 0 ? `${stats.currentWeight} ${preferredUnit}` : 'Bodyweight'}
-              </p>
-              <span className="text-[10px] text-slate-400">Latest working set</span>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-amber-500/10 dark:bg-amber-500/15 border border-amber-500/30">
-              <span className="text-[11px] font-bold text-amber-700 dark:text-amber-400 flex items-center gap-1">
-                <Award className="w-3.5 h-3.5" /> Peak Max Lifted
-              </span>
-              <p className="mt-1 text-lg sm:text-xl font-black text-amber-600 dark:text-amber-300">
-                {stats.maxWeight > 0 ? `${stats.maxWeight} ${preferredUnit}` : 'Bodyweight'}
-              </p>
-              <span className="text-[10px] text-amber-600/80 dark:text-amber-400/80">
-                e1RM: {stats.max1RM} {preferredUnit}
-              </span>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-emerald-500/10 dark:bg-emerald-500/15 border border-emerald-500/30">
-              <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
-                <ArrowUpRight className="w-3.5 h-3.5" /> Net Progression
-              </span>
-              <p className="mt-1 text-lg sm:text-xl font-black text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                {stats.weightDelta >= 0 ? `+${stats.weightDelta}` : stats.weightDelta} {preferredUnit}
-              </p>
-              <span className="text-[10px] text-emerald-600/80 dark:text-emerald-400/80">
-                {stats.pctChange >= 0 ? `+${stats.pctChange}%` : `${stats.pctChange}%`} growth ({stats.totalSessions} sessions)
-              </span>
-            </div>
+      ) : (
+        <>
+          <div className={`${segments} mt-5`} role="group" aria-label="What the chart shows">
+            {metrics.map(m => (
+              <button
+                key={m.id}
+                type="button"
+                aria-pressed={metricMode === m.id}
+                onClick={() => setMetricMode(m.id)}
+                className={segment(metricMode === m.id)}
+              >
+                {m.name}
+              </button>
+            ))}
           </div>
 
-          {/* Metric Selector & Chart Header */}
-          <div className="space-y-3">
-            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                  Graph Metric:
-                </span>
-                <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1 border border-slate-200 dark:border-slate-700 text-xs font-semibold">
-                  <button
-                    type="button"
-                    onClick={() => setMetricMode('weight')}
-                    className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
-                      metricMode === 'weight'
-                        ? 'bg-blue-600 text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    Max Weight ({preferredUnit})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMetricMode('1rm')}
-                    className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
-                      metricMode === '1rm'
-                        ? 'bg-blue-600 text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    Est. 1RM ({preferredUnit})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMetricMode('volume')}
-                    className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
-                      metricMode === 'volume'
-                        ? 'bg-blue-600 text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    Session Volume
-                  </button>
-                </div>
-              </div>
-
-              <span className="text-xs text-slate-500 dark:text-slate-400">
-                Showing {chartData.length} data point{chartData.length === 1 ? '' : 's'}
-              </span>
-            </div>
-
-            {/* The Graph Itself */}
-            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800">
-              {chartData.length === 0 ? (
-                <div className="py-16 text-center text-slate-400">
-                  <Dumbbell className="w-10 h-10 mx-auto text-slate-300 dark:text-slate-600 mb-2" />
-                  <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
-                    No workout sessions recorded for {exerciseName} yet.
-                  </p>
-                  <p className="text-xs text-slate-500 mt-1">
-                    Complete your next workout with this movement to start plotting your weight progression graph!
-                  </p>
-                </div>
-              ) : (
-                <div className="w-full h-72 sm:h-80">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart
-                      data={chartData}
-                      margin={{ top: 15, right: 15, left: 0, bottom: 5 }}
-                    >
-                      <defs>
-                        <linearGradient id="progressionGradient" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor={themeColor} stopOpacity={0.4} />
-                          <stop offset="95%" stopColor={themeColor} stopOpacity={0.02} />
-                        </linearGradient>
-                      </defs>
-
-                      <CartesianGrid
-                        strokeDasharray="3 3"
-                        vertical={false}
-                        stroke="currentColor"
-                        className="text-slate-200 dark:text-slate-800"
-                      />
-
-                      <XAxis
-                        dataKey="dateFormatted"
-                        stroke="currentColor"
-                        className="text-slate-400 text-[11px] font-medium"
-                        tickLine={false}
-                        axisLine={{ stroke: '#cbd5e1', strokeWidth: 1 }}
-                      />
-
-                      <YAxis
-                        domain={yDomain}
-                        width="auto"
-                        stroke="currentColor"
-                        className="text-slate-400 text-[11px] font-medium"
-                        tickLine={false}
-                        axisLine={{ stroke: '#cbd5e1', strokeWidth: 1 }}
-                        unit={` ${activeUnitLabel}`}
-                      />
-
-                      <Tooltip
-                        content={({ active, payload }) => {
-                          if (active && payload && payload.length) {
-                            const data = payload[0].payload as ProgressionPoint;
-                            return (
-                              <div className="p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl rounded-xl text-xs space-y-1.5 min-w-[200px]">
-                                <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-1">
-                                  <span className="font-bold text-slate-900 dark:text-white">
-                                    {data.fullDate}
-                                  </span>
-                                  {data.isPR && (
-                                    <span className="px-1.5 py-0.5 rounded-sm bg-amber-500/20 text-amber-600 dark:text-amber-400 text-[10px] font-black uppercase">
-                                      PR
-                                    </span>
-                                  )}
-                                </div>
-                                <p className="text-slate-500 dark:text-slate-400 text-[11px]">
-                                  {data.workoutName}
-                                </p>
-                                <div className="space-y-1 pt-0.5">
-                                  <div className="flex justify-between items-center">
-                                    <span className="text-slate-500 dark:text-slate-400">Max Weight:</span>
-                                    <span className="font-bold text-slate-900 dark:text-white">
-                                      {data.weight > 0 ? `${data.weight} ${preferredUnit}` : 'Bodyweight'}
-                                    </span>
-                                  </div>
-                                  <div className="flex justify-between items-center">
-                                    <span className="text-slate-500 dark:text-slate-400">Reps @ Weight:</span>
-                                    <span className="font-semibold text-slate-700 dark:text-slate-300">
-                                      {data.reps} reps
-                                    </span>
-                                  </div>
-                                  <div className="flex justify-between items-center">
-                                    <span className="text-slate-500 dark:text-slate-400">Estimated 1RM:</span>
-                                    <span className="font-mono font-bold text-blue-600 dark:text-blue-400">
-                                      {data.estimated1RM} {preferredUnit}
-                                    </span>
-                                  </div>
-                                  {data.volume > 0 && (
-                                    <div className="flex justify-between items-center text-[10px] text-slate-400 border-t border-slate-100 dark:border-slate-800 pt-1">
-                                      <span>Session Volume:</span>
-                                      <span>{data.volume.toLocaleString()} {preferredUnit}</span>
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-                            );
-                          }
-                          return null;
-                        }}
-                      />
-
-                      {stats.maxWeight > 0 && metricMode === 'weight' && (
-                        <ReferenceLine
-                          y={stats.maxWeight}
-                          stroke="#f59e0b"
-                          strokeDasharray="4 4"
-                          strokeWidth={1.5}
-                          label={{
-                            value: `PR: ${stats.maxWeight} ${preferredUnit}`,
-                            position: 'top',
-                            fill: '#f59e0b',
-                            fontSize: 10,
-                            fontWeight: 700
-                          }}
-                        />
-                      )}
-
-                      <Area
-                        type="monotone"
-                        dataKey={activeDataKey}
-                        stroke={themeColor}
-                        strokeWidth={3}
-                        fillOpacity={1}
-                        fill="url(#progressionGradient)"
-                        dot={{
-                          r: 4,
-                          fill: '#ffffff',
-                          stroke: themeColor,
-                          strokeWidth: 2
-                        }}
-                        activeDot={{
-                          r: 6,
-                          fill: themeColor,
-                          stroke: '#ffffff',
-                          strokeWidth: 2
-                        }}
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                </div>
-              )}
-
-              {chartData.length === 1 && (
-                <div className="mt-3 p-2.5 rounded-xl bg-blue-50/60 dark:bg-blue-950/30 border border-blue-200/60 dark:border-blue-900/40 text-xs text-blue-800 dark:text-blue-300 flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 shrink-0 text-blue-600 dark:text-blue-400" />
-                  <span>
-                    1 verified record logged! Complete more workouts with {exerciseName} to view your multi-session trend line climb.
-                  </span>
-                </div>
-              )}
-            </div>
+          <div className={`mt-4 w-full h-60 sm:h-72 -ml-1 ${muted}`}>
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={chartData} margin={{ top: 20, right: 12, left: 0, bottom: 0 }}>
+                <CartesianGrid vertical={false} stroke="currentColor" opacity={0.2} />
+                <XAxis dataKey="dateFormatted" tick={{ fontSize: 12, fill: 'currentColor' }} tickLine={false} axisLine={false} />
+                <YAxis
+                  domain={yDomain}
+                  width={48}
+                  tick={{ fontSize: 12, fill: 'currentColor' }}
+                  tickLine={false}
+                  axisLine={false}
+                  tickFormatter={v => Number(v).toLocaleString()}
+                />
+                <Tooltip
+                  isAnimationActive={false}
+                  content={({ active, payload }) => {
+                    if (!active || !payload?.length) return null;
+                    const data = payload[0].payload as ProgressionPoint;
+                    return (
+                      <div className="p-3 min-w-44 rounded-xl shadow-lg border border-slate-700 bg-slate-900 text-slate-50 text-sm tabular-nums">
+                        <p className="font-semibold">{data.fullDate}</p>
+                        <p className="text-slate-300">{data.workoutName}</p>
+                        <p className="mt-1.5">
+                          {withUnit(data.weight)} × {data.reps}
+                          {data.isPR && <span className="ml-2 font-semibold text-amber-400">Record</span>}
+                        </p>
+                        {data.estimated1RM > 0 && <p className="text-slate-300">1RM {withUnit(data.estimated1RM)}</p>}
+                        {data.volume > 0 && <p className="text-slate-300">Total {withUnit(data.volume)}</p>}
+                      </div>
+                    );
+                  }}
+                />
+                {stats.maxWeight > 0 && metricMode === 'weight' && (
+                  <ReferenceLine
+                    y={stats.maxWeight}
+                    stroke="var(--color-amber-500)"
+                    strokeDasharray="4 4"
+                    label={{
+                      value: `Record ${stats.maxWeight} ${preferredUnit}`,
+                      position: 'insideBottomLeft',
+                      fill: 'currentColor',
+                      fontSize: 12
+                    }}
+                  />
+                )}
+                <Area
+                  type="monotone"
+                  dataKey={activeDataKey}
+                  stroke="var(--color-blue-600)"
+                  strokeWidth={2.5}
+                  fill="var(--color-blue-600)"
+                  fillOpacity={0.12}
+                  isAnimationActive={false}
+                  dot={{ r: 4, fill: 'var(--color-blue-600)', fillOpacity: 1, strokeWidth: 0 }}
+                  activeDot={{ r: 6, fill: 'var(--color-blue-600)', strokeWidth: 0 }}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
           </div>
-
-          {/* Historical Logged Sessions Breakdown Table */}
-          {progressionData.length > 0 && (
-            <div className="space-y-2.5">
-              <h3 className="text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
-                <Layers className="w-3.5 h-3.5 text-blue-500" />
-                Logged Session Timeline ({progressionData.length})
-              </h3>
-              <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-400 uppercase tracking-wider font-semibold">
-                      <th className="py-2.5 px-3">Date</th>
-                      <th className="py-2.5 px-3">Workout Session</th>
-                      <th className="py-2.5 px-3 font-bold text-slate-900 dark:text-white">Max Weight</th>
-                      <th className="py-2.5 px-3">Reps Achieved</th>
-                      <th className="py-2.5 px-3 text-blue-600 dark:text-blue-400 font-bold">Estimated 1RM</th>
-                      <th className="py-2.5 px-3">Total Volume</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {[...progressionData].reverse().map((pt, idx) => (
-                      <tr
-                        key={idx}
-                        className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
-                      >
-                        <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300 font-medium whitespace-nowrap">
-                          {pt.dateFormatted}
-                        </td>
-                        <td className="py-2.5 px-3 font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                          {pt.isPR && (
-                            <span title="Personal Record">
-                              <Award className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                            </span>
-                          )}
-                          <span className="truncate max-w-[160px] sm:max-w-[220px]">
-                            {pt.workoutName}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 font-black text-slate-900 dark:text-white whitespace-nowrap">
-                          {pt.weight > 0 ? `${pt.weight} ${preferredUnit}` : 'Bodyweight'}
-                        </td>
-                        <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                          {pt.reps} reps
-                        </td>
-                        <td className="py-2.5 px-3 font-mono font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap">
-                          {pt.estimated1RM > 0 ? `${pt.estimated1RM} ${preferredUnit}` : '—'}
-                        </td>
-                        <td className="py-2.5 px-3 text-slate-500 whitespace-nowrap">
-                          {pt.volume > 0 ? `${pt.volume.toLocaleString()} ${preferredUnit}` : '—'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+          {chartData.length === 1 && (
+            <p className={`mt-2 text-sm ${muted}`}>One workout so far. The line starts with your next one.</p>
           )}
-        </div>
 
-        {/* Modal Footer */}
-        <div className="p-3.5 sm:p-4 bg-slate-50 dark:bg-slate-800/80 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
-          <span className="text-xs text-slate-500 dark:text-slate-400">
-            {stats.totalSessions} session{stats.totalSessions === 1 ? '' : 's'} logged for this exercise
-          </span>
-          <button
-            id="close-progression-modal-bottom-btn"
-            onClick={onClose}
-            className="px-5 py-2 rounded-xl text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 shadow-sm transition-all cursor-pointer active:scale-95"
-          >
-            Close Graph
-          </button>
-        </div>
-      </div>
-    </div>
+          <h3 className={`${sectionTitle} mt-6`}>Every workout</h3>
+          <ul className="mt-1 divide-y divide-slate-200 dark:divide-slate-800 text-sm tabular-nums">
+            {[...progressionData].reverse().map((pt, idx) => (
+              <li key={idx} className="py-2.5 flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="font-medium wrap-anywhere">{pt.workoutName}</p>
+                  <p className={muted}>{pt.dateFormatted}</p>
+                </div>
+                <div className="shrink-0 text-right">
+                  <p className="font-semibold">
+                    {pt.isPR && (
+                      <Trophy className={`inline w-4 h-4 mr-1.5 align-[-3px] ${recordText}`} role="img" aria-label="Personal record" />
+                    )}
+                    {withUnit(pt.weight)} × {pt.reps}
+                  </p>
+                  <p className={muted}>
+                    {[
+                      pt.estimated1RM > 0 && `1RM ${withUnit(pt.estimated1RM)}`,
+                      pt.volume > 0 && `total ${withUnit(pt.volume)}`
+                    ]
+                      .filter(Boolean)
+                      .join(', ')}
+                  </p>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </Modal>
   );
 };

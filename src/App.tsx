@@ -11,6 +11,7 @@ import {
   MuscleId,
   Exercise
 } from './types';
+import { dropEmptyEntries } from './lib/dropEmptyEntries';
 import { api, isGuestMode, toAuthUser, GUEST_USER, GUEST_USER_ID, SyncState } from './lib/api';
 import { calculateMuscleExposures, buildTrainingRadar, generateRecommendedWorkoutSession } from './lib/muscleMath';
 import { computePersonalRecords, sortWorkoutsNewestFirst } from './lib/personalRecords';
@@ -69,35 +70,59 @@ import {
 // Icons
 import {
   Activity,
-  Bot,
-  Calendar,
   BarChart3,
-  BookmarkPlus,
-  Play,
-  Settings,
-  Dumbbell,
-  Sun,
-  Moon,
-  Sparkles,
-  User,
-  Users,
-  LogOut,
-  Palette,
+  Bookmark,
+  Calendar,
+  ChevronDown,
   Cloud,
+  CloudAlert,
+  CloudCheck,
+  CloudOff,
+  Dumbbell,
+  Loader2,
+  LogOut,
+  MessageCircle,
+  Moon,
+  Palette,
+  Play,
+  Plus,
   RefreshCw,
+  Settings,
+  Sparkles,
+  Sun,
+  Users,
   X
 } from 'lucide-react';
+import { Menu } from './components/ui/Menu';
+import { btn, iconBtn, muted } from './components/ui/styles';
 
-const SECTION_LOADING = <div className="flex items-center justify-center py-24 text-sm text-slate-500">Loading section…</div>;
+const LOADING_NOTE = (text: string) => (
+  <p role="status" className={`flex items-center justify-center gap-2 py-24 text-sm ${muted}`}>
+    <Loader2 className="w-4 h-4 animate-spin" />
+    {text}
+  </p>
+);
+const SECTION_LOADING = LOADING_NOTE('Loading…');
+
+type Tab = 'dashboard' | 'workout' | 'ai' | 'history' | 'analytics' | 'templates';
+
+/** The five tabs, in the same order and with the same names on every width */
+const TABS: { tab: Tab; name: string; icon: typeof Activity }[] = [
+  { tab: 'dashboard', name: 'Body', icon: Activity },
+  { tab: 'ai', name: 'Coach', icon: MessageCircle },
+  { tab: 'templates', name: 'Routines', icon: Bookmark },
+  { tab: 'history', name: 'History', icon: Calendar },
+  { tab: 'analytics', name: 'Stats', icon: BarChart3 }
+];
 
 const SAVE_FAILED_PREFIX = "Couldn't save this workout";
 
-const SYNC_STATUS: Record<SyncState, { label: string; dot: string; title: string }> = {
-  saved: { label: 'Synced', dot: 'bg-emerald-500 animate-pulse', title: 'Everything is saved to the cloud. Tap to sync now.' },
-  saving: { label: 'Syncing...', dot: 'bg-blue-500 animate-pulse', title: 'Saving your latest changes to the cloud.' },
-  offline: { label: 'Offline', dot: 'bg-amber-500', title: 'You are offline. Changes are kept on this device and upload when you are back online.' },
-  failed: { label: 'Not saved', dot: 'bg-rose-500', title: 'Some changes have not reached the cloud yet. Tap to try again.' },
-  guest: { label: 'Demo', dot: 'bg-slate-400', title: 'Guest demo data stays on this device only.' }
+const SYNC_STATUS: Record<SyncState, { label: string; icon: typeof Cloud; tone: string; title: string }> = {
+  saved: { label: 'Synced', icon: CloudCheck, tone: '', title: 'Everything is saved to the cloud. Tap to sync now.' },
+  saving: { label: 'Syncing...', icon: RefreshCw, tone: '', title: 'Saving your latest changes to the cloud.' },
+  offline: { label: 'Offline', icon: CloudOff, tone: 'text-amber-700 dark:text-amber-400', title: 'You are offline. Changes are kept on this device and upload when you are back online.' },
+  failed: { label: 'Not saved', icon: CloudAlert, tone: 'text-rose-700 dark:text-rose-400', title: 'Some changes have not reached the cloud yet. Tap to try again.' },
+  guest: { label: 'Demo', icon: Cloud, tone: '', title: 'Guest demo data stays on this device only.' }
 };
 
 interface WorkoutStart {
@@ -117,14 +142,13 @@ function signedInId(): string | null {
 }
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<
-    'dashboard' | 'workout' | 'ai' | 'history' | 'analytics' | 'templates'
-  >('dashboard');
+  const [activeTab, setActiveTab] = useState<Tab>('dashboard');
 
   // Authentication State
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const currentUserRef = useRef<AuthUser | null>(null);
   currentUserRef.current = currentUser;
+  const [coachView, setCoachView] = useState<'chat' | 'tools'>('chat');
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'signin' | 'signup' | 'switch'>('signin');
 
@@ -266,7 +290,8 @@ export function App() {
     if (loadedForUserRef.current !== currentUser.id) setIsLoading(true);
     const unsubscribe = api.subscribeToData({
       onData: data => {
-        setWorkouts(data.workouts);
+        // One damaged entry in an old record must not keep the app from opening
+        setWorkouts(data.workouts.map(dropEmptyEntries));
         setTemplates(data.templates);
         if (data.profile) {
           setProfile(data.profile);
@@ -380,6 +405,7 @@ export function App() {
       analytics: 'Analytics & Overload',
       templates: 'Workout Templates'
     };
+    setShowMobileWorkoutMenu(false); // so it isn't still open on coming back to this tab
     trackPageView(activeTab, `Training Intelligence | ${tabTitles[activeTab] || activeTab}`);
   }, [activeTab]);
 
@@ -824,7 +850,7 @@ export function App() {
       <ScreenSlot
         screen={workoutScreen}
         onFailed={handleScreenFailed}
-        loading={<div className="min-h-screen flex items-center justify-center text-slate-500">Loading workout…</div>}
+        loading={<div className="min-h-screen bg-slate-50 dark:bg-slate-950">{LOADING_NOTE('Loading workout…')}</div>}
       >
         {ActiveWorkout => <ActiveWorkout
           key={currentUser.id}
@@ -859,221 +885,150 @@ export function App() {
     );
   }
 
+  const athleteName = formatAthleteName(currentUser?.username || profile?.name, currentUser?.email);
+  const isGuest = currentUser?.id === GUEST_USER_ID;
+  const sync = SYNC_STATUS[isManualSyncing ? 'saving' : syncState];
+  const hasRunningWorkout = Boolean(persistedSession && persistedSession.userId === currentUser?.id);
+  // The Body tab has these same actions on the page. With a workout running, the Resume bar is there instead.
+  const isCoachChat = activeTab === 'ai' && coachView === 'chat';
+  const showFloatingWorkoutButton = activeTab !== 'dashboard' && !hasRunningWorkout;
+
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-200">
-      {/* Top Main Navigation Header */}
-      <header className="sticky top-0 z-40 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-3 sm:px-8 py-2.5 sm:py-3.5 w-full overflow-hidden">
-        {/* From 768 to 1439 px the tabs get their own row, or Settings and Sign out are cut off */}
-        <div className="max-w-7xl mx-auto flex items-center justify-between gap-1 sm:gap-4 min-w-0 md:max-[1440px]:flex-wrap md:max-[1440px]:gap-y-2">
-          {/* Logo & App Title */}
-          <div
-            className="flex items-center gap-2 sm:gap-3 cursor-pointer select-none shrink-0"
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans">
+      <header className="sticky top-0 z-40 -mt-[var(--safe-area-top)] pt-[var(--safe-area-top)] bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-8 w-full">
+        {/* From 768 to 1439 px the tabs get their own row */}
+        <div className="max-w-[76rem] mx-auto py-2 flex items-center justify-between gap-2 sm:gap-4 min-w-0 md:max-[1440px]:flex-wrap md:max-[1440px]:gap-y-1">
+          <button
+            type="button"
+            className="flex items-center gap-2.5 min-h-11 pr-1 rounded-xl cursor-pointer shrink-0"
             onClick={() => setActiveTab('dashboard')}
           >
-            <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl bg-blue-600 flex items-center justify-center text-white shadow-md shadow-blue-500/25 shrink-0">
-              <Dumbbell className="w-4 h-4 sm:w-5 sm:h-5 stroke-[2.5]" />
-            </div>
-            <div className="min-w-0">
-              {/* On narrow phones the title takes two lines, and below 375 px only the logo fits */}
-              <div className="flex items-center gap-1 sm:gap-1.5 max-[375px]:hidden">
-                <span className="text-sm sm:text-base font-black tracking-tight text-slate-900 dark:text-white truncate max-[426px]:whitespace-normal max-[426px]:w-min max-[426px]:leading-tight max-[390px]:text-xs">
-                  Training Intelligence
-                </span>
-                <span className="hidden xs:inline px-1 sm:px-1.5 py-0.5 rounded-md bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400 font-bold text-[9px] sm:text-[10px] uppercase">
-                  AI Pro
-                </span>
-              </div>
-              <p className="hidden lg:block text-[11px] text-slate-500 dark:text-slate-400 font-medium">
-                Anatomical Hypertrophy & Overload System
-              </p>
-            </div>
-          </div>
+            <span className="w-9 h-9 rounded-xl bg-blue-600 flex items-center justify-center text-white shrink-0">
+              <Dumbbell className="w-5 h-5" />
+            </span>
+            <span className="text-base font-bold tracking-tight whitespace-nowrap">Training Intelligence</span>
+          </button>
 
-          {/* Center Navigation Tabs (Desktop) */}
-          <nav className="hidden md:flex md:max-[1440px]:order-last md:max-[1440px]:w-full md:max-[1440px]:justify-around items-center gap-1 bg-slate-100 dark:bg-slate-800/70 p-1 rounded-2xl border border-slate-200/60 dark:border-slate-700/60 text-xs font-semibold">
-            <button
-              id="nav-dashboard-tab"
-              onClick={() => setActiveTab('dashboard')}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl transition-all ${
-                activeTab === 'dashboard'
-                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs font-bold'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <Activity className="w-4 h-4 text-blue-500" />
-              Body Map & Radar
-            </button>
-
-            <button
-              id="nav-ai-tab"
-              onClick={() => setActiveTab('ai')}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl transition-all ${
-                activeTab === 'ai'
-                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs font-bold'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <Bot className="w-4 h-4 text-purple-500" />
-              AI Coach
-            </button>
-
-            <button
-              id="nav-history-tab"
-              onClick={() => setActiveTab('history')}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl transition-all ${
-                activeTab === 'history'
-                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs font-bold'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <Calendar className="w-4 h-4 text-emerald-500" />
-              History
-            </button>
-
-            <button
-              id="nav-analytics-tab"
-              onClick={() => setActiveTab('analytics')}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl transition-all ${
-                activeTab === 'analytics'
-                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs font-bold'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <BarChart3 className="w-4 h-4 text-amber-500" />
-              Analytics & PRs
-            </button>
-
-            <button
-              id="nav-templates-tab"
-              onClick={() => setActiveTab('templates')}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl transition-all ${
-                activeTab === 'templates'
-                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs font-bold'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <BookmarkPlus className="w-4 h-4 text-indigo-500" />
-              Routines
-            </button>
+          <nav
+            aria-label="Main"
+            className="hidden md:flex md:max-[1440px]:order-last md:max-[1440px]:w-full md:max-[1440px]:-ml-3 items-center gap-1"
+          >
+            {TABS.map(({ tab, name, icon: Icon }) => (
+              <button
+                key={tab}
+                id={`nav-${tab}-tab`}
+                onClick={() => setActiveTab(tab)}
+                aria-current={activeTab === tab ? 'page' : undefined}
+                className={`flex items-center gap-2 min-h-10 px-3.5 rounded-xl text-sm font-medium transition-colors duration-150 cursor-pointer ${
+                  activeTab === tab
+                    ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-400'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                {name}
+              </button>
+            ))}
           </nav>
 
-          {/* Right Action Controls */}
-          {/* From 1440 px it may reach into the page margin, and a long name is shortened at the window's edge */}
-          <div className="flex items-center gap-1 max-sm:gap-0 sm:gap-2 max-sm:min-w-0 sm:shrink-0 sm:max-[1440px]:flex-1 sm:max-[1440px]:min-w-0 sm:max-[1440px]:justify-end min-[1440px]:max-w-[calc(50vw-200px)]">
-            {/* Athlete Account / Switch Button */}
-            <button
-              id="athlete-account-btn"
-              onClick={() => {
-                setAuthModalMode('signin');
-                setShowAuthModal(true);
-              }}
-              className="flex items-center gap-1.5 sm:gap-2 px-2 sm:px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-700/80 border border-slate-200/80 dark:border-slate-700/80 text-xs font-bold text-slate-800 dark:text-slate-200 transition-all shrink-0 max-sm:mr-1 sm:shrink sm:min-w-0"
-              title="Athlete Account & Profile Switching"
-            >
-              <div className="w-5 h-5 rounded-md bg-blue-600 text-white flex items-center justify-center text-[10px] font-bold shrink-0">
-                {formatAthleteName(currentUser?.username || profile?.name, currentUser?.email).charAt(0).toUpperCase()}
-              </div>
-              <span className="hidden sm:inline max-w-[80px] sm:max-w-[120px] truncate">
-                {formatAthleteName(currentUser?.username || profile?.name, currentUser?.email)}
-              </span>
-              <Users className="w-3.5 h-3.5 text-slate-400 shrink-0 hidden sm:block" />
-            </button>
-
-            {/* Cloud Real-Time Sync Indicator & Manual Trigger */}
+          {/* A long name is shortened, never the buttons beside it */}
+          <div className="flex items-center gap-1 sm:gap-2 min-w-0">
             <button
               id="cloud-sync-status-btn"
               onClick={handleManualSyncData}
               disabled={isManualSyncing}
-              className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-700/80 border border-slate-200/80 dark:border-slate-700/80 text-xs font-semibold text-slate-700 dark:text-slate-300 transition-all cursor-pointer shrink-0 disabled:opacity-60 max-sm:relative max-sm:before:absolute max-sm:before:inset-x-0 max-sm:before:-inset-y-1"
-              title={SYNC_STATUS[syncState].title}
-              aria-label={`Cloud sync: ${isManualSyncing ? 'Syncing...' : SYNC_STATUS[syncState].label}`}
+              className={`${iconBtn} md:w-auto md:px-3 md:gap-2 ${sync.tone}`}
+              title={sync.title}
+              aria-label={`Cloud sync: ${sync.label}`}
             >
-              {isManualSyncing ? (
-                <RefreshCw className="w-3.5 h-3.5 text-blue-500 animate-spin" />
-              ) : (
-                <>
-                  <span className={`w-1.5 h-1.5 rounded-full ${SYNC_STATUS[syncState].dot} shrink-0`} />
-                  <Cloud className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                </>
-              )}
-              <span className="hidden md:inline text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                {isManualSyncing ? 'Syncing...' : SYNC_STATUS[syncState].label}
-              </span>
+              <sync.icon className={`w-5 h-5 shrink-0 ${sync === SYNC_STATUS.saving ? 'animate-spin' : ''}`} />
+              <span className="hidden md:inline text-sm font-medium">{sync.label}</span>
             </button>
 
-            {/* Quick Log Button (Tablet/Desktop only; Mobile has floating bottom action) */}
             <button
               id="global-start-workout-btn"
               onClick={handleStartBlankWorkout}
-              className="hidden sm:flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs shadow-md shadow-blue-500/20 transition-all active:scale-[0.98] shrink-0"
-              aria-label="Start Workout"
+              className={`${btn.primary} min-h-10 max-sm:hidden shrink-0`}
+              aria-label="Start workout"
             >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              <span className="sm:max-md:hidden">Start Workout</span>
+              <Plus className="w-4 h-4" />
+              <span className="sm:max-md:hidden">Start workout</span>
             </button>
 
-            {/* Color Palette Theme Switcher */}
-            <button
-              onClick={() => setShowPaletteModal(true)}
-              className="p-1.5 sm:p-2 max-sm:w-9 max-sm:min-w-[33px] max-sm:h-9 max-sm:-my-1 max-sm:flex max-sm:items-center max-sm:justify-center rounded-xl text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-              title="Change Color Palette"
-              aria-label="Color Palette"
-            >
-              <Palette className="w-4 h-4" />
-            </button>
-
-            {/* Dark / Light Mode Toggle */}
-            <button
-              onClick={() => setIsDarkMode(!isDarkMode)}
-              className="p-1.5 sm:p-2 max-sm:w-9 max-sm:min-w-[33px] max-sm:h-9 max-sm:-my-1 max-sm:flex max-sm:items-center max-sm:justify-center rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-              title="Toggle theme"
-            >
-              {isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-
-            {/* Settings & Profile Modal */}
-            <button
-              id="athlete-profile-btn"
-              onClick={() => setShowProfileModal(true)}
-              className="p-1.5 sm:p-2 max-sm:w-9 max-sm:min-w-[33px] max-sm:h-9 max-sm:-my-1 max-sm:flex max-sm:items-center max-sm:justify-center rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-              title="Athlete profile settings"
-            >
-              <Settings className="w-4 h-4" />
-            </button>
-
-            {/* Logout Button */}
-            <button
-              id="athlete-logout-btn"
-              onClick={handleLogout}
-              className="p-1.5 sm:p-2 max-sm:w-9 max-sm:min-w-[33px] max-sm:h-9 max-sm:-my-1 max-sm:flex max-sm:items-center max-sm:justify-center rounded-xl text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
-              title="Sign Out"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
+            <Menu
+              id="account-menu-btn"
+              label={`Account and settings, ${athleteName}`}
+              buttonClassName="flex items-center gap-2 min-h-10 p-1 sm:pr-2 rounded-xl text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors duration-150 cursor-pointer"
+              icon={
+                <>
+                  <span className="w-8 h-8 rounded-full bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-400 flex items-center justify-center text-sm font-semibold shrink-0">
+                    {athleteName.charAt(0).toUpperCase()}
+                  </span>
+                  <span className="hidden sm:inline max-w-32 truncate">{athleteName}</span>
+                  <ChevronDown className="hidden sm:block w-4 h-4 shrink-0" />
+                </>
+              }
+              heading={
+                <p className={`max-w-64 px-3 pt-2 pb-2 mb-1 border-b border-slate-200 dark:border-slate-700 text-sm truncate ${muted}`}>
+                  {isGuest ? 'Guest demo' : currentUser?.email || athleteName}
+                </p>
+              }
+              items={[
+                {
+                  id: 'athlete-profile-btn',
+                  label: 'Profile and settings',
+                  icon: <Settings className="w-4 h-4" />,
+                  onSelect: () => setShowProfileModal(true)
+                },
+                {
+                  id: 'color-palette-btn',
+                  label: 'Color palette',
+                  icon: <Palette className="w-4 h-4" />,
+                  onSelect: () => setShowPaletteModal(true)
+                },
+                {
+                  id: 'theme-toggle-btn',
+                  label: isDarkMode ? 'Light mode' : 'Dark mode',
+                  icon: isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />,
+                  onSelect: () => setIsDarkMode(!isDarkMode)
+                },
+                {
+                  id: 'athlete-account-btn',
+                  label: isGuest ? 'Sign in or create account' : 'Account and switching',
+                  icon: <Users className="w-4 h-4" />,
+                  onSelect: () => {
+                    setAuthModalMode('signin');
+                    setShowAuthModal(true);
+                  }
+                },
+                {
+                  id: 'athlete-logout-btn',
+                  label: isGuest ? 'Leave demo' : 'Sign out',
+                  icon: <LogOut className="w-4 h-4" />,
+                  onSelect: handleLogout
+                }
+              ]}
+            />
           </div>
         </div>
       </header>
 
-      {/* Main Responsive Body Container */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-8 pb-28 md:pb-8">
+      {/* The space at the end lets the last control scroll clear of what floats above the tab bar */}
+      <main
+        className={`flex-1 max-w-7xl w-full mx-auto px-4 sm:px-8 pt-4 sm:pt-8 md:pb-12 ${
+          hasRunningWorkout ? 'pb-28 md:pb-28' : isCoachChat ? 'pb-4' : showFloatingWorkoutButton ? 'pb-24' : 'pb-6'
+        }`}
+      >
         {syncNotice && (
-          <div role="alert" className="mb-4 p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/50 text-xs text-amber-800 dark:text-amber-200 flex items-start justify-between gap-3">
-            <span>{syncNotice}</span>
-            <button onClick={() => setSyncNotice(null)} className="shrink-0 font-bold" aria-label="Dismiss">
+          <div role="alert" className="mb-4 py-1 pl-4 pr-1 rounded-2xl bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-900 text-sm text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2">
+            <span className="py-2">{syncNotice}</span>
+            <button onClick={() => setSyncNotice(null)} className={iconBtn} aria-label="Dismiss" title="Dismiss">
               <X className="w-4 h-4" />
             </button>
           </div>
         )}
         {isLoading || !shownProfile || !musclesData || !radar ? (
-          <div className="flex flex-col items-center justify-center py-24 space-y-4 text-center">
-            <Sparkles className="w-10 h-10 text-blue-500 animate-spin" />
-            <h3 className="font-bold text-lg text-slate-900 dark:text-white">
-              Synchronizing Anatomical Models...
-            </h3>
-            <p className="text-xs text-slate-500">
-              Calculating recovery decay rates and progressive overload recommendations.
-            </p>
-          </div>
+          LOADING_NOTE('Loading your workouts…')
         ) : (
           <>
             {workoutSlot}
@@ -1097,6 +1052,7 @@ export function App() {
                 onNavigateToAI={() => setActiveTab('ai')}
                 onNavigateToHistory={() => setActiveTab('history')}
                 onNavigateToAnalytics={() => setActiveTab('analytics')}
+                onOpenProfileModal={() => setShowProfileModal(true)}
               />}
               </ScreenSlot>
             )}
@@ -1104,6 +1060,8 @@ export function App() {
             {activeTab === 'ai' && (
               <ScreenSlot screen={aiScreen} loading={SECTION_LOADING} onFailed={handleScreenFailed}>
               {AITrainer => <AITrainer
+                onViewChange={setCoachView}
+                userProfile={shownProfile}
                 radar={recommendationRadar || radar}
                 musclesData={musclesData}
                 onStartGeneratedWorkout={plan => handleStartGeneratedPlan(plan)}
@@ -1176,223 +1134,137 @@ export function App() {
         )}
       </main>
 
-      {/* Mobile Floating Workout Action Button (Pop-up down to the right) */}
-      <div className="md:hidden fixed bottom-20 right-4 z-40 flex flex-col items-end">
-        {showMobileWorkoutMenu && (
-          <>
-            {/* Click-outside dismissal backdrop */}
-            <div
-              className="fixed inset-0 bg-slate-900/35 backdrop-blur-xs z-40"
-              onClick={() => setShowMobileWorkoutMenu(false)}
-            />
-
-            {/* Quick Workout Pop-up Menu */}
-            <div
-              id="mobile-workout-popup-menu"
-              className="relative z-50 mb-3 w-64 bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-3 space-y-2"
-            >
-              <div className="flex items-center justify-between px-1 pb-1.5 border-b border-slate-100 dark:border-slate-800">
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse" />
-                  <span className="text-xs font-bold text-slate-900 dark:text-white">
-                    Start Workout
-                  </span>
-                </div>
-                <button
-                  id="close-mobile-workout-popup-btn"
-                  onClick={() => setShowMobileWorkoutMenu(false)}
-                  className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              {/* Blank Workout */}
-              <button
-                id="mobile-popup-blank-btn"
-                onClick={() => {
-                  setShowMobileWorkoutMenu(false);
-                  handleStartBlankWorkout();
-                }}
-                className="w-full flex items-center gap-3 p-2.5 rounded-xl bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-900/50 text-slate-800 dark:text-slate-100 text-xs font-semibold text-left transition-colors border border-blue-200/60 dark:border-blue-800/40"
-              >
-                <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                  <Play className="w-4 h-4 fill-current ml-0.5" />
-                </div>
-                <div>
-                  <div className="font-bold text-blue-700 dark:text-blue-400">Blank Session</div>
-                  <div className="text-[10px] text-slate-500 dark:text-slate-400">Log custom exercises live</div>
-                </div>
-              </button>
-
-              {/* AI Recommended Hypertrophy Plan */}
-              <button
-                id="mobile-popup-ai-btn"
-                onClick={() => {
-                  setShowMobileWorkoutMenu(false);
-                  handleStartRecommendedWorkout();
-                }}
-                className="w-full flex items-center gap-3 p-2.5 rounded-xl bg-purple-50 dark:bg-purple-950/40 hover:bg-purple-100 dark:hover:bg-purple-900/50 text-slate-800 dark:text-slate-100 text-xs font-semibold text-left transition-colors border border-purple-200/60 dark:border-purple-800/40"
-              >
-                <div className="w-8 h-8 rounded-lg bg-purple-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                  <Sparkles className="w-4 h-4" />
-                </div>
-                <div>
-                  <div className="font-bold text-purple-700 dark:text-purple-400">AI Hypertrophy Plan</div>
-                  <div className="text-[10px] text-slate-500 dark:text-slate-400">Recovery-targeted workout</div>
-                </div>
-              </button>
-
-              {/* By Muscle Criteria */}
-              <button
-                id="mobile-popup-muscle-btn"
-                onClick={() => {
-                  setShowMobileWorkoutMenu(false);
-                  setShowMusclePickerToStart(true);
-                }}
-                className="w-full flex items-center gap-3 p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-slate-800 dark:text-slate-100 text-xs font-semibold text-left transition-colors border border-emerald-200/60 dark:border-emerald-800/40"
-              >
-                <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                  <Dumbbell className="w-4 h-4" />
-                </div>
-                <div>
-                  <div className="font-bold text-emerald-700 dark:text-emerald-400">By Muscle Criteria</div>
-                  <div className="text-[10px] text-slate-500 dark:text-slate-400">Sorted from most recent exercise</div>
-                </div>
-              </button>
-
-              {/* Saved Routines */}
-              <button
-                id="mobile-popup-routines-btn"
-                onClick={() => {
-                  setShowMobileWorkoutMenu(false);
-                  setActiveTab('templates');
-                }}
-                className="w-full flex items-center gap-3 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-semibold text-left transition-colors border border-slate-200/60 dark:border-slate-700/50"
-              >
-                <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                  <BookmarkPlus className="w-4 h-4" />
-                </div>
-                <div>
-                  <div className="font-bold text-indigo-700 dark:text-indigo-400">Saved Routines</div>
-                  <div className="text-[10px] text-slate-500 dark:text-slate-400">PPL, Upper/Lower, custom</div>
-                </div>
-              </button>
-            </div>
-          </>
-        )}
-
-        {/* Floating Action Trigger Button (Bottom Right) */}
-        <button
-          id="mobile-floating-workout-btn"
-          onClick={() => setShowMobileWorkoutMenu(!showMobileWorkoutMenu)}
-          className="flex items-center gap-2 px-3.5 py-2.5 rounded-full bg-blue-600 hover:bg-blue-500 active:scale-95 text-white shadow-xl shadow-blue-600/35 border border-blue-400/30 transition-all font-bold text-xs"
-          title="Start workout"
+      {/* Floating Workout button and its menu (phones). In the chat it sits above the message box. */}
+      {showFloatingWorkoutButton && (
+        <div
+          className={`md:hidden fixed right-4 z-40 flex flex-col items-end ${
+            isCoachChat ? 'bottom-[calc(9.5rem+var(--safe-area-bottom))]' : 'bottom-[calc(4.5rem+var(--safe-area-bottom))]'
+          }`}
         >
-          <Play className={`w-4 h-4 fill-current transition-transform duration-200 ${showMobileWorkoutMenu ? 'rotate-90' : ''}`} />
-          <span>Workout</span>
-        </button>
-      </div>
+          {showMobileWorkoutMenu && (
+            <>
+              <div className="modal-backdrop fixed inset-0 bg-slate-950/60 z-40" onClick={() => setShowMobileWorkoutMenu(false)} />
+              <div
+                id="mobile-workout-popup-menu"
+                className="modal-panel relative z-50 mb-3 w-72 p-2 bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800"
+              >
+                <div className="flex items-center justify-between pl-3">
+                  <h2 className="text-base font-semibold">Start a workout</h2>
+                  <button
+                    id="close-mobile-workout-popup-btn"
+                    onClick={() => setShowMobileWorkoutMenu(false)}
+                    className={iconBtn}
+                    aria-label="Close"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+                {[
+                  {
+                    id: 'mobile-popup-ai-btn',
+                    name: 'Suggested workout',
+                    detail: recommendationRadar?.suggestedFocusToday?.title || 'Based on what has recovered',
+                    icon: Sparkles,
+                    onSelect: handleStartRecommendedWorkout
+                  },
+                  {
+                    id: 'mobile-popup-blank-btn',
+                    name: 'Blank workout',
+                    detail: 'Add exercises as you go',
+                    icon: Plus,
+                    onSelect: handleStartBlankWorkout
+                  },
+                  {
+                    id: 'mobile-popup-muscle-btn',
+                    name: 'By muscle',
+                    detail: 'Pick a muscle, then an exercise',
+                    icon: Dumbbell,
+                    onSelect: () => setShowMusclePickerToStart(true)
+                  },
+                  {
+                    id: 'mobile-popup-routines-btn',
+                    name: 'From a routine',
+                    detail: 'Your saved plans',
+                    icon: Bookmark,
+                    onSelect: () => setActiveTab('templates')
+                  }
+                ].map(({ id, name, detail, icon: Icon, onSelect }) => (
+                  <button
+                    key={id}
+                    id={id}
+                    onClick={() => {
+                      setShowMobileWorkoutMenu(false);
+                      onSelect();
+                    }}
+                    className="w-full flex items-center gap-3 min-h-14 px-3 rounded-xl text-left hover:bg-slate-100 dark:hover:bg-slate-800 active:bg-slate-200 dark:active:bg-slate-700 transition-colors duration-150 cursor-pointer"
+                  >
+                    <Icon className="w-5 h-5 shrink-0 text-blue-600 dark:text-blue-400" />
+                    <span className="min-w-0">
+                      <span className="block text-sm font-semibold">{name}</span>
+                      <span className={`block text-xs truncate ${muted}`}>{detail}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
 
-      {/* Floating Active Workout Banner if session is running and user navigated away */}
-      {persistedSession && persistedSession.userId === currentUser?.id && (
+          <button
+            id="mobile-floating-workout-btn"
+            onClick={() => setShowMobileWorkoutMenu(!showMobileWorkoutMenu)}
+            className={`${btn.primary} relative ${showMobileWorkoutMenu ? 'z-50' : ''} min-h-12 px-5 rounded-full! shadow-lg shadow-slate-950/30`}
+            title="Start workout"
+            aria-expanded={showMobileWorkoutMenu}
+          >
+            <Play className="w-4 h-4 fill-current" />
+            Workout
+          </button>
+        </div>
+      )}
+
+      {/* Way back to a workout that is running while another tab is open */}
+      {persistedSession && hasRunningWorkout && (
         <aside
           aria-label="Active workout in progress"
-          className="fixed bottom-16 md:bottom-6 left-1/2 -translate-x-1/2 z-50 w-[92%] max-w-lg bg-slate-900/95 dark:bg-slate-800/95 backdrop-blur-md text-white p-3 sm:p-3.5 rounded-2xl shadow-2xl border border-blue-500/50 flex items-center justify-between gap-3 animate-in fade-in slide-in-from-bottom-4 duration-200"
+          className="fixed bottom-[calc(4rem+var(--safe-area-bottom))] md:bottom-6 inset-x-2 md:inset-x-0 mx-auto z-40 max-w-lg bg-white dark:bg-slate-800 p-2 pl-4 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3"
         >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-blue-600 flex items-center justify-center shrink-0 shadow-md shadow-blue-500/30">
-              <Dumbbell className="w-4 h-4 text-white animate-pulse" />
-            </div>
-            <div className="min-w-0">
-              <div className={`text-[10px] uppercase font-black tracking-wider flex items-center gap-1.5 ${persistedSession.pausedByInactivity ? 'text-amber-400' : 'text-blue-400'}`}>
-                <span className={`w-2 h-2 rounded-full inline-block ${persistedSession.pausedByInactivity ? 'bg-amber-400' : 'bg-emerald-400 animate-ping'}`} />
-                {persistedSession.pausedByInactivity ? 'Workout Paused (Inactive)' : 'Workout in Progress'}
-              </div>
-              <div className="font-bold text-xs sm:text-sm text-white truncate">
-                {persistedSession.name}
-              </div>
-            </div>
+          <div className="min-w-0">
+            <p className="text-sm font-semibold truncate">{persistedSession.name}</p>
+            <p className={`flex items-center gap-1.5 text-xs ${persistedSession.pausedByInactivity ? 'text-amber-700 dark:text-amber-400' : muted}`}>
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  persistedSession.pausedByInactivity ? 'bg-amber-500' : 'bg-emerald-500 animate-pulse'
+                }`}
+              />
+              {persistedSession.pausedByInactivity ? 'Paused, no activity' : 'Workout in progress'}
+            </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              onClick={resumeActiveWorkout}
-              className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs shadow-md shadow-blue-600/30 transition-all flex items-center gap-1.5 cursor-pointer"
-            >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              Resume
-            </button>
-          </div>
+          <button onClick={resumeActiveWorkout} className={`${btn.primary} shrink-0`}>
+            Resume
+          </button>
         </aside>
       )}
 
-      {/* Mobile Bottom Fixed Navigation Bar (5 Primary Tab Modes) */}
-      <nav className="md:hidden sticky bottom-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 py-1.5 px-2 grid grid-cols-5 items-center text-xs">
-        <button
-          id="mobile-bottom-dashboard-btn"
-          onClick={() => setActiveTab('dashboard')}
-          className={`flex flex-col items-center justify-center py-1 rounded-xl transition-colors ${
-            activeTab === 'dashboard'
-              ? 'text-blue-600 dark:text-blue-400 font-bold'
-              : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-200'
-          }`}
-        >
-          <Activity className="w-5 h-5 mb-0.5" />
-          <span className="text-[10px]">Body</span>
-        </button>
-
-        <button
-          id="mobile-bottom-ai-btn"
-          onClick={() => setActiveTab('ai')}
-          className={`flex flex-col items-center justify-center py-1 rounded-xl transition-colors relative ${
-            activeTab === 'ai'
-              ? 'text-purple-600 dark:text-purple-400 font-bold'
-              : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-200'
-          }`}
-        >
-          <Bot className="w-5 h-5 mb-0.5" />
-          <span className="text-[10px]">AI Coach</span>
-          <span className="absolute top-1 right-3 w-2 h-2 rounded-full bg-purple-500 ring-2 ring-white dark:ring-slate-900 animate-pulse" />
-        </button>
-
-        <button
-          id="mobile-bottom-templates-btn"
-          onClick={() => setActiveTab('templates')}
-          className={`flex flex-col items-center justify-center py-1 rounded-xl transition-colors ${
-            activeTab === 'templates'
-              ? 'text-indigo-600 dark:text-indigo-400 font-bold'
-              : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-200'
-          }`}
-        >
-          <BookmarkPlus className="w-5 h-5 mb-0.5" />
-          <span className="text-[10px]">Routines</span>
-        </button>
-
-        <button
-          id="mobile-bottom-history-btn"
-          onClick={() => setActiveTab('history')}
-          className={`flex flex-col items-center justify-center py-1 rounded-xl transition-colors ${
-            activeTab === 'history'
-              ? 'text-emerald-600 dark:text-emerald-400 font-bold'
-              : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-200'
-          }`}
-        >
-          <Calendar className="w-5 h-5 mb-0.5" />
-          <span className="text-[10px]">History</span>
-        </button>
-
-        <button
-          id="mobile-bottom-analytics-btn"
-          onClick={() => setActiveTab('analytics')}
-          className={`flex flex-col items-center justify-center py-1 rounded-xl transition-colors ${
-            activeTab === 'analytics'
-              ? 'text-amber-600 dark:text-amber-400 font-bold'
-              : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-200'
-          }`}
-        >
-          <BarChart3 className="w-5 h-5 mb-0.5" />
-          <span className="text-[10px]">Stats</span>
-        </button>
+      <nav
+        aria-label="Main"
+        className="md:hidden sticky bottom-0 z-40 -mb-[var(--safe-area-bottom)] pb-[var(--safe-area-bottom)] bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-1 grid grid-cols-5"
+      >
+        {TABS.map(({ tab, name, icon: Icon }) => (
+          <button
+            key={tab}
+            id={`mobile-bottom-${tab}-btn`}
+            onClick={() => setActiveTab(tab)}
+            aria-current={activeTab === tab ? 'page' : undefined}
+            className={`flex flex-col items-center justify-center gap-0.5 min-h-14 rounded-xl text-xs transition-colors duration-150 cursor-pointer ${
+              activeTab === tab
+                ? 'text-blue-700 dark:text-blue-400 font-semibold'
+                : 'text-slate-600 dark:text-slate-400 font-medium'
+            }`}
+          >
+            <Icon className="w-5 h-5" />
+            {name}
+          </button>
+        ))}
       </nav>
 
       {/* Theme Color Palette Selector Modal */}
@@ -1438,7 +1310,7 @@ export function App() {
       {showMusclePickerToStart && (
         <ScreenSlot screen={pickerScreen} onFailed={handleScreenFailed} onClose={() => setShowMusclePickerToStart(false)}>
           {ExerciseSelectorModal => <ExerciseSelectorModal
-            title="Pick Muscle Group to Start Workout"
+            title="Pick an exercise to start with"
             previousWorkouts={workouts}
             onSelect={ex => {
               setShowMusclePickerToStart(false);

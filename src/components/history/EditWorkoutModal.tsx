@@ -2,18 +2,11 @@ import React, { useState, useMemo } from 'react';
 import { Workout, WorkoutExercise, WorkoutSet, Exercise, MuscleId } from '../../types';
 import { EXERCISES_MAP, isBodyweightExercise } from '../../lib/exerciseDatabase';
 import { ExerciseSelectorModal } from '../workout/ExerciseSelectorModal';
-import {
-  Calendar,
-  Clock,
-  Trash2,
-  Plus,
-  X,
-  Check,
-  Dumbbell,
-  AlertCircle,
-  Save,
-  Trophy
-} from 'lucide-react';
+import { Plus, Trash2, Trophy } from 'lucide-react';
+import { SetRow, SetRowHeadings } from '../workout/SetRow';
+import { countSets, withoutSet } from '../workout/removeSets';
+import { Modal } from '../ui/Modal';
+import { btn, field, iconBtn, label, muted, recordText, sectionTitle } from '../ui/styles';
 
 interface EditWorkoutModalProps {
   workout: Workout;
@@ -76,6 +69,7 @@ export const EditWorkoutModal: React.FC<EditWorkoutModalProps> = ({
   });
 
   const [showExerciseSelector, setShowExerciseSelector] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   // Recalculate totals
   const stats = useMemo(() => {
@@ -147,23 +141,13 @@ export const EditWorkoutModal: React.FC<EditWorkoutModalProps> = ({
     ]);
   };
 
-  const handleRemoveExercise = (exIdx: number) => {
-    setExercises(prev => {
-      const remaining = prev.filter((_, i) => i !== exIdx);
-      const totalRemainingSets = remaining.reduce(
-        (sum, e) => sum + (Array.isArray(e.sets) ? e.sets.length : 0),
-        0
-      );
-      if (totalRemainingSets === 0 || remaining.length === 0) {
-        if (onDeleteWorkout) {
-          onDeleteWorkout(workout.id);
-        }
-        onClose();
-        return [];
-      }
-      return remaining;
-    });
+  /** Takes the change, or asks first when it would leave the workout empty: only a clear yes deletes it */
+  const keepOrAsk = (remaining: WorkoutExercise[]) => {
+    if (countSets(remaining) === 0) setConfirmDelete(true);
+    else setExercises(remaining);
   };
+
+  const handleRemoveExercise = (exIdx: number) => keepOrAsk(exercises.filter((_, i) => i !== exIdx));
 
   const handleToggleExerciseBodyweight = (exIdx: number) => {
     setExercises(prev => {
@@ -189,7 +173,7 @@ export const EditWorkoutModal: React.FC<EditWorkoutModalProps> = ({
     });
   };
 
-  const handleUpdateSetMultiple = (
+  const handleUpdateSet = (
     exIdx: number,
     sIdx: number,
     updates: Partial<WorkoutSet>
@@ -230,72 +214,14 @@ export const EditWorkoutModal: React.FC<EditWorkoutModalProps> = ({
     });
   };
 
-  const handleRemoveSet = (exIdx: number, setIdx: number) => {
-    setExercises(prev => {
-      const updated = [...prev];
-      const curr = Array.isArray(updated[exIdx]?.sets) ? updated[exIdx].sets : [];
-      const filteredSets = curr
-        .filter((_, i) => i !== setIdx)
-        .map((s, idx) => ({ ...s, setNumber: idx + 1 }));
-
-      updated[exIdx] = {
-        ...updated[exIdx],
-        sets: filteredSets
-      };
-
-      const remainingExercises = updated.filter(
-        e => Array.isArray(e.sets) && e.sets.length > 0
-      );
-
-      const totalRemainingSets = remainingExercises.reduce(
-        (sum, e) => sum + (e.sets?.length || 0),
-        0
-      );
-
-      if (totalRemainingSets === 0) {
-        if (onDeleteWorkout) {
-          onDeleteWorkout(workout.id);
-        }
-        onClose();
-        return [];
-      }
-
-      return remainingExercises;
-    });
-  };
-
-  const handleUpdateSet = (
-    exIdx: number,
-    setIdx: number,
-    field: keyof WorkoutSet,
-    val: any
-  ) => {
-    setExercises(prev => {
-      const updated = [...prev];
-      if (!Array.isArray(updated[exIdx].sets)) {
-        updated[exIdx].sets = [];
-      }
-      updated[exIdx].sets[setIdx] = {
-        ...updated[exIdx].sets[setIdx],
-        [field]: val
-      };
-      return updated;
-    });
-  };
+  const handleRemoveSet = (exIdx: number, setIdx: number) =>
+    keepOrAsk(withoutSet(exercises, exIdx, setIdx));
 
   const handleSave = () => {
     if (!workoutName.trim()) return;
 
-    const totalRemainingSets = exercises.reduce(
-      (sum, e) => sum + (Array.isArray(e.sets) ? e.sets.length : 0),
-      0
-    );
-
-    if (totalRemainingSets === 0) {
-      if (onDeleteWorkout) {
-        onDeleteWorkout(workout.id);
-      }
-      onClose();
+    if (countSets(exercises) === 0) {
+      setConfirmDelete(true);
       return;
     }
 
@@ -342,382 +268,179 @@ export const EditWorkoutModal: React.FC<EditWorkoutModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="relative w-full max-w-2xl bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[90vh]">
-        {/* Header */}
-        <div className="p-4 sm:p-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
-                Edit Workout Record
-              </h3>
-              {(workout.prCount ?? 0) > 0 && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 dark:bg-amber-500/25 text-amber-700 dark:text-amber-300 font-extrabold text-xs border border-amber-500/35">
-                  <Trophy className="w-3 h-3 text-amber-500 fill-amber-500" />
-                  {workout.prCount} PR{workout.prCount === 1 ? '' : 's'}
-                </span>
-              )}
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Change workout date, time, exercises, weights, and reps.
-            </p>
-          </div>
-          <button
-            onClick={onClose}
-            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-          >
-            <X className="w-5 h-5" />
+    <Modal
+      title="Edit workout"
+      size="lg"
+      onClose={onClose}
+      bodyClassName="px-4 sm:px-5 pb-5"
+      footer={
+        <div className="flex items-center justify-end gap-2">
+          <span className={`mr-auto text-sm tabular-nums ${muted}`}>
+            {stats.completedSets} {stats.completedSets === 1 ? 'set' : 'sets'}, {stats.volume.toLocaleString()} kg
+          </span>
+          <button type="button" onClick={onClose} className={`${btn.quiet} min-h-11`}>
+            Cancel
+          </button>
+          <button type="button" onClick={handleSave} disabled={!workoutName.trim() || !dateTimeLocal} className={btn.primary}>
+            Save
           </button>
         </div>
+      }
+    >
+      {(workout.prCount ?? 0) > 0 && (
+        <p className={`mb-3 flex items-center gap-1.5 text-sm font-medium ${recordText}`}>
+          <Trophy className="w-4 h-4" />
+          {workout.prCount} personal {workout.prCount === 1 ? 'record' : 'records'} in this workout
+        </p>
+      )}
+      <label htmlFor="edit-workout-name" className={label}>Name</label>
+      <input
+        id="edit-workout-name"
+        type="text"
+        value={workoutName}
+        onChange={e => setWorkoutName(e.target.value)}
+        className={field}
+      />
 
-        {/* Scrollable Content */}
-        <div className="p-4 sm:p-6 space-y-5 overflow-y-auto flex-1 text-xs sm:text-sm">
-          {/* Workout Name */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Workout Title *
-            </label>
-            <input
-              type="text"
-              value={workoutName}
-              onChange={e => setWorkoutName(e.target.value)}
-              className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-bold text-xs sm:text-sm focus:outline-hidden focus:ring-2 focus:ring-blue-500"
-            />
-          </div>
-
-          {/* Date & Time and Duration Picker */}
-          <div className="p-3.5 sm:p-4 rounded-2xl bg-blue-50/50 dark:bg-blue-950/20 border border-blue-100 dark:border-blue-900/30 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-blue-900 dark:text-blue-300 flex items-center gap-1.5">
-                <Calendar className="w-4 h-4 text-blue-600 dark:text-blue-400" /> Specify Workout Date & Time
-              </span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={handleSetToday}
-                  className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 text-[10px] font-bold text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800"
-                >
-                  Now / Today
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSetYesterday}
-                  className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 text-[10px] font-bold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
-                >
-                  Yesterday
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  Session Date & Start Time
-                </label>
-                <input
-                  type="datetime-local"
-                  value={dateTimeLocal}
-                  onChange={e => setDateTimeLocal(e.target.value)}
-                  className="w-full p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  Duration (Minutes)
-                </label>
-                <input
-                  type="number"
-                  min="5"
-                  max="360"
-                  value={durationMinutes}
-                  onChange={e => setDurationMinutes(Math.max(1, parseInt(e.target.value) || 45))}
-                  className="w-full p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white font-mono"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Exercises & Sets Editor */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <label className="text-xs font-bold text-slate-900 dark:text-white">
-                Logged Exercises ({exercises.length}) • {stats.volume.toLocaleString()} kg Volume
-              </label>
-              <button
-                type="button"
-                onClick={() => setShowExerciseSelector(true)}
-                className="text-xs text-blue-600 dark:text-blue-400 font-bold hover:underline flex items-center gap-1"
-              >
-                <Plus className="w-3.5 h-3.5" /> Add Exercise
-              </button>
-            </div>
-
-            <div className="space-y-4">
-              {exercises.map((ex, exIdx) => {
-                const def = EXERCISES_MAP[ex.exerciseId];
-                const isBWCompatible = isBodyweightExercise(ex.exerciseId, ex.exerciseName, def?.equipment);
-                const isBW = isBWCompatible ? (ex.isBodyweight ?? true) : false;
-
-                return (
-                  <div
-                    key={ex.id || exIdx}
-                    className="p-3.5 sm:p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-bold text-slate-900 dark:text-white text-xs sm:text-sm">
-                          {exIdx + 1}. {ex.exerciseName}
-                        </span>
-                        {/* Bodyweight toggle button - only if bodyweight compatible */}
-                        {isBWCompatible && (
-                          <button
-                            type="button"
-                            onClick={() => handleToggleExerciseBodyweight(exIdx)}
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold text-[10px] transition-all border ${
-                              isBW
-                                ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30'
-                                : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700 hover:text-slate-900 dark:hover:text-slate-200'
-                            }`}
-                            title={isBW ? "Bodyweight mode active. Click to switch to barbell/free weight." : "Switch to Bodyweight mode (BW)"}
-                          >
-                            <span className={`w-1.5 h-1.5 rounded-full ${isBW ? 'bg-emerald-500' : 'bg-slate-400'}`} />
-                            {isBW ? 'Bodyweight (BW)' : 'Bodyweight'}
-                          </button>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveExercise(exIdx)}
-                        className="p-1 text-slate-400 hover:text-rose-500 transition-colors"
-                        title="Remove Exercise"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-
-                    {/* Sets table */}
-                    <div className="space-y-1.5">
-                      {(Array.isArray(ex.sets) ? ex.sets : []).map((s, sIdx) => {
-                        const setBW = isBW ? (s.isBodyweight ?? true) : false;
-                        return (
-                          <div
-                            key={s.id || sIdx}
-                            className="flex items-center gap-2 text-xs"
-                          >
-                            <div className="w-14 flex items-center gap-1 font-bold text-slate-500 font-mono text-[11px] shrink-0">
-                              <span>Set {s.setNumber}</span>
-                              {s.isPR && (
-                                <span
-                                  className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/35 text-[9px] font-black uppercase shadow-2xs"
-                                  title="Personal Record"
-                                >
-                                  <Trophy className="w-2.5 h-2.5 text-amber-500 fill-amber-500" />
-                                  PR
-                                </span>
-                              )}
-                            </div>
-
-                            <select
-                              value={s.type}
-                              onChange={e => handleUpdateSet(exIdx, sIdx, 'type', e.target.value)}
-                              className="p-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-medium"
-                            >
-                              <option value="normal">Normal</option>
-                              <option value="warmup">Warmup</option>
-                              <option value="drop">Drop</option>
-                              <option value="failure">Failure</option>
-                            </select>
-
-                            <div className="flex items-center gap-1.5 flex-1">
-                              <div className="relative">
-                                <input
-                                  type="number"
-                                  step="0.5"
-                                  min="0"
-                                  value={s.weightKg === 0 || !s.weightKg ? '' : s.weightKg}
-                                  onFocus={e => e.target.select()}
-                                  onChange={e => {
-                                    const raw = e.target.value;
-                                    if (raw === '') {
-                                      handleUpdateSet(
-                                        exIdx,
-                                        sIdx,
-                                        'weightKg',
-                                        0
-                                      );
-                                      return;
-                                    }
-                                    const cleaned = raw.replace(/^0+(?=\d)/, '');
-                                    const val = parseFloat(cleaned);
-                                    handleUpdateSet(
-                                      exIdx,
-                                      sIdx,
-                                      'weightKg',
-                                      isNaN(val) ? 0 : val
-                                    );
-                                  }}
-                                  className={`w-20 pl-1.5 pr-6 py-1.5 rounded-lg bg-white dark:bg-slate-900 border font-mono font-bold text-center text-xs ${
-                                    setBW && (s.weightKg === 0 || !s.weightKg)
-                                      ? 'border-emerald-500/50 placeholder:text-emerald-500'
-                                      : 'border-slate-200 dark:border-slate-700'
-                                  }`}
-                                  placeholder={setBW ? 'BW' : 'kg'}
-                                />
-                                {setBW && (s.weightKg === 0 || !s.weightKg) && (
-                                  <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-[9px] font-extrabold text-emerald-500 uppercase">
-                                    BW
-                                  </span>
-                                )}
-                              </div>
-
-                              {isBW && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const currentlyBW = setBW;
-                                    if (!currentlyBW || (s.weightKg ?? 0) > 0) {
-                                      handleUpdateSetMultiple(exIdx, sIdx, {
-                                        isBodyweight: true,
-                                        weightKg: 0
-                                      });
-                                    } else {
-                                      handleUpdateSetMultiple(exIdx, sIdx, {
-                                        isBodyweight: false,
-                                        weightKg: 20
-                                      });
-                                    }
-                                  }}
-                                  className={`px-1.5 py-1 rounded text-[10px] font-bold border transition-colors ${
-                                    setBW && (s.weightKg === 0 || !s.weightKg)
-                                      ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 border-emerald-500/40'
-                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-500 border-slate-300 dark:border-slate-700 hover:text-slate-900 dark:hover:text-white'
-                                  }`}
-                                  title={setBW ? "Bodyweight set. Click to enter weight." : "Set to Bodyweight (BW)"}
-                                >
-                                  BW
-                                </button>
-                              )}
-
-                              <span className="text-slate-400 text-xs">{setBW && (s.weightKg ?? 0) > 0 ? '+kg ×' : (setBW ? 'BW ×' : 'kg ×')}</span>
-                              <input
-                                type="number"
-                                min="1"
-                                value={s.reps === 0 || !s.reps ? '' : s.reps}
-                                onFocus={e => e.target.select()}
-                                onChange={e => {
-                                  const raw = e.target.value;
-                                  if (raw === '') {
-                                    handleUpdateSet(
-                                      exIdx,
-                                      sIdx,
-                                      'reps',
-                                      0
-                                    );
-                                    return;
-                                  }
-                                  const cleaned = raw.replace(/^0+(?=\d)/, '');
-                                  const val = parseInt(cleaned, 10);
-                                  handleUpdateSet(
-                                    exIdx,
-                                    sIdx,
-                                    'reps',
-                                    isNaN(val) ? 0 : val
-                                  );
-                                }}
-                                className="w-16 p-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono font-bold text-center text-xs"
-                                placeholder="reps"
-                              />
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={() => handleUpdateSet(exIdx, sIdx, 'completed', !s.completed)}
-                              className={`w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs transition-colors ${
-                                s.completed
-                                  ? 'bg-emerald-600 text-white'
-                                  : 'bg-slate-200 dark:bg-slate-700 text-slate-400'
-                              }`}
-                              title="Toggle completed"
-                            >
-                              <Check className="w-3.5 h-3.5" />
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveSet(exIdx, sIdx)}
-                              className="p-1 text-slate-400 hover:text-rose-500"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        );
-                      })}
-
-                      <button
-                        type="button"
-                        onClick={() => handleAddSet(exIdx)}
-                        className="mt-1 text-xs text-blue-600 dark:text-blue-400 font-bold hover:underline flex items-center gap-1"
-                      >
-                        <Plus className="w-3 h-3" /> Add Set
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Session Notes */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Session Notes
-            </label>
-            <textarea
-              rows={2}
-              value={workoutNotes}
-              onChange={e => setWorkoutNotes(e.target.value)}
-              placeholder="Session reflections..."
-              className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
-            />
+      <div className="mt-4 grid sm:grid-cols-[2fr_1fr] gap-4">
+        <div>
+          <label htmlFor="edit-workout-date" className={label}>Started at</label>
+          <input
+            id="edit-workout-date"
+            type="datetime-local"
+            value={dateTimeLocal}
+            onChange={e => setDateTimeLocal(e.target.value)}
+            aria-describedby={dateTimeLocal ? undefined : 'edit-workout-date-missing'}
+            className={field}
+          />
+          {!dateTimeLocal && (
+            <p id="edit-workout-date-missing" role="alert" className="mt-1 text-sm text-rose-700 dark:text-rose-400">
+              Choose a date to save
+            </p>
+          )}
+          <div className="mt-1 flex gap-1">
+            <button type="button" onClick={handleSetToday} className={btn.quiet}>Now</button>
+            <button type="button" onClick={handleSetYesterday} className={btn.quiet}>Yesterday</button>
           </div>
         </div>
-
-        {/* Footer */}
-        <div className="p-4 bg-slate-50 dark:bg-slate-800/50 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
-          <div className="text-xs text-slate-500">
-            Total: <strong>{stats.volume.toLocaleString()} kg</strong> •{' '}
-            <strong>{stats.completedSets} sets</strong>
-          </div>
-
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={handleSave}
-              disabled={!workoutName.trim()}
-              className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs"
-            >
-              <Save className="w-3.5 h-3.5" /> Save Changes
-            </button>
-          </div>
+        <div>
+          <label htmlFor="edit-workout-minutes" className={label}>Minutes</label>
+          <input
+            id="edit-workout-minutes"
+            type="number"
+            inputMode="numeric"
+            min="5"
+            max="360"
+            value={durationMinutes}
+            onFocus={e => e.target.select()}
+            onChange={e => setDurationMinutes(Math.max(1, parseInt(e.target.value) || 45))}
+            className={`${field} tabular-nums`}
+          />
         </div>
       </div>
 
+      <div className="mt-4 divide-y divide-slate-200 dark:divide-slate-800 border-y border-slate-200 dark:border-slate-800">
+        {exercises.map((ex, exIdx) => {
+          const def = EXERCISES_MAP[ex.exerciseId];
+          const isBWCompatible = isBodyweightExercise(ex.exerciseId, ex.exerciseName, def?.equipment);
+          const isBW = isBWCompatible ? (ex.isBodyweight ?? true) : false;
+          return (
+            <section key={ex.id || exIdx} className="py-4" aria-label={ex.exerciseName}>
+              <div className="flex items-center gap-2 mb-2">
+                <h3 className={`${sectionTitle} flex-1 min-w-0 wrap-anywhere pl-1`}>{ex.exerciseName}</h3>
+                {isBWCompatible && (
+                  <button
+                    type="button"
+                    onClick={() => handleToggleExerciseBodyweight(exIdx)}
+                    className={btn.quiet}
+                    title={isBW ? 'Log this exercise with an outside weight' : 'Log this exercise as bodyweight'}
+                  >
+                    {isBW ? 'Use weight' : 'Use bodyweight'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleRemoveExercise(exIdx)}
+                  className={iconBtn}
+                  aria-label={`Remove ${ex.exerciseName}`}
+                  title="Remove exercise"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+              <SetRowHeadings isBW={isBW} />
+              <div className="space-y-1.5">
+                {(Array.isArray(ex.sets) ? ex.sets : []).map((s, sIdx) => (
+                  <SetRow
+                    key={s.id || sIdx}
+                    set={s}
+                    exerciseName={ex.exerciseName}
+                    isBW={isBW}
+                    record={s.isPR ? 'Personal record' : undefined}
+                    onChange={updates => handleUpdateSet(exIdx, sIdx, updates)}
+                    onRemove={() => handleRemoveSet(exIdx, sIdx)}
+                  />
+                ))}
+              </div>
+              <button type="button" onClick={() => handleAddSet(exIdx)} className={`${btn.quiet} mt-1.5 w-full`}>
+                <Plus className="w-4 h-4" /> Add set
+              </button>
+            </section>
+          );
+        })}
+      </div>
+
+      <button type="button" onClick={() => setShowExerciseSelector(true)} className={`${btn.secondary} mt-4 w-full`}>
+        <Plus className="w-4 h-4" /> Add exercise
+      </button>
+
+      <label htmlFor="edit-workout-notes" className={`${label} mt-4`}>Notes</label>
+      <textarea
+        id="edit-workout-notes"
+        rows={3}
+        value={workoutNotes}
+        onChange={e => setWorkoutNotes(e.target.value)}
+        className={`${field} py-2.5 leading-relaxed`}
+      />
+
       {showExerciseSelector && (
         <ExerciseSelectorModal
+          title="Add exercise"
           onSelect={handleAddExercise}
           onClose={() => setShowExerciseSelector(false)}
           previousWorkouts={previousWorkouts}
           currentWorkoutId={workout.id}
         />
       )}
-    </div>
+
+      {confirmDelete && (
+        <Modal
+          title={`Delete ${workoutName.trim() || workout.name || 'this workout'}?`}
+          description="Nothing would be left in this workout, so it would be deleted from your history. This can't be undone."
+          size="sm"
+          role="alertdialog"
+          onTop
+          dismissible
+          onClose={() => setConfirmDelete(false)}
+          footer={
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setConfirmDelete(false)} className={`${btn.secondary} flex-1`}>
+                Keep workout
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onDeleteWorkout?.(workout.id);
+                  onClose();
+                }}
+                className={`${btn.danger} flex-1`}
+              >
+                Delete workout
+              </button>
+            </div>
+          }
+        />
+      )}
+    </Modal>
   );
 };

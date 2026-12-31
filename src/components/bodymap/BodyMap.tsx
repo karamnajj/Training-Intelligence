@@ -1,23 +1,40 @@
 import React, { useState } from 'react';
-import { MuscleId, MuscleExposureData } from '../../types';
+import { MuscleId, MuscleExposureData, MuscleFreshnessState } from '../../types';
 import { BodyMapSVG } from './BodyMapSVG';
 import { MuscleDetailModal } from './MuscleDetailModal';
+import { RECOVERY_LOOK } from './recoveryLook';
 import {
   MUSCLE_CATALOG,
-  FRESHNESS_COLORS,
   formatTimeSinceTraining,
+  getMuscleBroName,
   getRecoveryPercentage,
   getEffectiveMuscleData
 } from '../../lib/muscleMath';
-import { Dumbbell, ChevronRight, X } from 'lucide-react';
+import { ChevronRight, Dumbbell, X } from 'lucide-react';
+
+type BodyView = 'front' | 'back' | 'both';
 
 interface BodyMapProps {
   musclesData: Record<MuscleId, MuscleExposureData>;
   onTrainMuscle?: (muscleId: MuscleId) => void;
   className?: string;
-  defaultView?: 'front' | 'back' | 'both';
+  defaultView?: BodyView;
   hideHeader?: boolean;
 }
+
+const VIEWS: Array<{ id: BodyView; label: string }> = [
+  { id: 'front', label: 'Front' },
+  { id: 'back', label: 'Back' },
+  { id: 'both', label: 'Both' }
+];
+
+const KEY_ORDER: MuscleFreshnessState[] = [
+  'high_recent_exposure',
+  'recently_trained',
+  'moderate',
+  'fresh',
+  'untrained'
+];
 
 export const BodyMap: React.FC<BodyMapProps> = ({
   musclesData,
@@ -26,233 +43,144 @@ export const BodyMap: React.FC<BodyMapProps> = ({
   defaultView = 'both',
   hideHeader = false
 }) => {
-  const [activeView, setActiveView] = useState<'front' | 'back' | 'both'>(defaultView);
+  const [activeView, setActiveView] = useState<BodyView>(defaultView);
   const [selectedMuscle, setSelectedMuscle] = useState<MuscleId | null>(null);
   const [hoveredMuscle, setHoveredMuscle] = useState<MuscleId | null>(null);
   const [modalMuscle, setModalMuscle] = useState<MuscleId | null>(null);
 
   const activeMuscleId = hoveredMuscle || selectedMuscle;
   const activeData = activeMuscleId ? getEffectiveMuscleData(activeMuscleId, musclesData) : null;
-  const activeInfo = activeMuscleId ? MUSCLE_CATALOG[activeMuscleId] : null;
+  const activeLook = activeData ? RECOVERY_LOOK[activeData.freshnessStatus] : null;
 
-  const recoveryPct = getRecoveryPercentage(activeData);
-
-  const handleSelectMuscle = (id: MuscleId) => {
-    // If clicking on already selected muscle, toggle/declick off!
-    if (selectedMuscle === id) {
-      setSelectedMuscle(null);
-      setModalMuscle(null);
-    } else {
-      setSelectedMuscle(id);
-      setModalMuscle(id);
-    }
+  const clearSelection = () => {
+    setSelectedMuscle(null);
+    setHoveredMuscle(null);
   };
 
+  const shownViews: Array<'front' | 'back'> = activeView === 'both' ? ['front', 'back'] : [activeView];
+
   return (
-    <div className={`relative flex flex-col items-center w-full ${className}`}>
-      {/* 1. Fitbod Perspective Toggle Control */}
-      <div className="w-full flex items-center justify-between gap-3 mb-3">
+    <div className={`w-full ${className}`}>
+      <div className="flex items-center justify-between gap-3 mb-4">
         {!hideHeader && (
-          <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Muscle Recovery Status
-            </span>
-          </div>
+          <h2 className="text-base font-semibold text-slate-900 dark:text-white">Muscle recovery</h2>
         )}
-
-        {/* Minimalist Segmented View Switcher */}
-        <div className="mx-auto sm:ml-auto sm:mr-0 inline-flex items-center bg-slate-200/60 dark:bg-slate-800/80 p-1 rounded-2xl border border-slate-300/40 dark:border-slate-700/60 text-xs font-bold">
-          <button
-            type="button"
-            onClick={() => setActiveView('front')}
-            className={`px-4 py-1.5 rounded-xl transition-all cursor-pointer ${
-              activeView === 'front'
-                ? 'bg-white dark:bg-slate-700 text-slate-950 dark:text-white shadow-xs'
-                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            Front
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveView('back')}
-            className={`px-4 py-1.5 rounded-xl transition-all cursor-pointer ${
-              activeView === 'back'
-                ? 'bg-white dark:bg-slate-700 text-slate-950 dark:text-white shadow-xs'
-                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            Back
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveView('both')}
-            className={`px-3.5 py-1.5 rounded-xl transition-all cursor-pointer ${
-              activeView === 'both'
-                ? 'bg-white dark:bg-slate-700 text-slate-950 dark:text-white shadow-xs'
-                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            Dual
-          </button>
+        <div
+          role="group"
+          aria-label="Body view"
+          className="ml-auto inline-flex rounded-xl bg-slate-200/70 dark:bg-slate-800 p-1 text-sm font-medium"
+        >
+          {VIEWS.map(({ id, label }) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={activeView === id}
+              onClick={() => setActiveView(id)}
+              className={`h-9 px-3.5 rounded-lg transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 ${
+                activeView === id
+                  ? 'bg-white dark:bg-slate-600 text-slate-950 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
       </div>
 
-      {/* 2. Fitbod High-Precision Body Canvas */}
-      <div
-        className="w-full flex items-center justify-center py-2 relative"
-        onClick={() => {
-          setSelectedMuscle(null);
-          setHoveredMuscle(null);
-        }}
-      >
-        <div className="w-full max-w-2xl flex flex-col md:flex-row items-center justify-center gap-8 md:gap-12">
-          {(activeView === 'front' || activeView === 'both') && (
-            <div className="w-full max-w-[270px] sm:max-w-[290px] md:max-w-[240px] flex flex-col items-center">
-              <span className="text-[11px] font-black uppercase tracking-widest text-slate-400 dark:text-slate-500 mb-2 flex items-center gap-1.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
-                Front View
-              </span>
-              <BodyMapSVG
-                view="front"
-                musclesData={musclesData}
-                selectedMuscle={selectedMuscle}
-                hoveredMuscle={hoveredMuscle}
-                onHoverMuscle={setHoveredMuscle}
-                onSelectMuscle={handleSelectMuscle}
-              />
-            </div>
-          )}
-
-          {(activeView === 'back' || activeView === 'both') && (
-            <div className="w-full max-w-[270px] sm:max-w-[290px] md:max-w-[240px] flex flex-col items-center">
-              <span className="text-[11px] font-black uppercase tracking-widest text-slate-400 dark:text-slate-500 mb-2 flex items-center gap-1.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-indigo-500" />
-                Back View
-              </span>
-              <BodyMapSVG
-                view="back"
-                musclesData={musclesData}
-                selectedMuscle={selectedMuscle}
-                hoveredMuscle={hoveredMuscle}
-                onHoverMuscle={setHoveredMuscle}
-                onSelectMuscle={handleSelectMuscle}
-              />
-            </div>
-          )}
-        </div>
+      <div className="flex justify-center gap-3 sm:gap-8" onClick={clearSelection}>
+        {shownViews.map(view => (
+          <figure key={view} className={`w-full ${activeView === 'both' ? 'max-w-[270px]' : 'max-w-[290px]'}`}>
+            <BodyMapSVG
+              view={view}
+              musclesData={musclesData}
+              selectedMuscle={selectedMuscle}
+              hoveredMuscle={hoveredMuscle}
+              onHoverMuscle={setHoveredMuscle}
+              onSelectMuscle={id => setSelectedMuscle(current => (current === id ? null : id))}
+            />
+            {activeView === 'both' && (
+              <figcaption className="mt-1 text-center text-xs text-slate-500 dark:text-slate-400">
+                {view === 'front' ? 'Front' : 'Back'}
+              </figcaption>
+            )}
+          </figure>
+        ))}
       </div>
 
-      {/* 3. Floating Fitbod Muscle Inspector Card */}
-      <div className="w-full max-w-lg mt-3">
-        {activeMuscleId && activeData && activeInfo ? (
-          <div
-            onClick={() => setModalMuscle(activeMuscleId)}
-            className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-lg flex items-center justify-between gap-3 cursor-pointer hover:border-blue-500/60 transition-all animate-in fade-in duration-200"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <div
-                className="w-10 h-10 rounded-xl flex items-center justify-center font-black text-sm shrink-0 shadow-xs"
-                style={{
-                  backgroundColor: `${FRESHNESS_COLORS[activeData.freshnessStatus].fill}20`,
-                  color: FRESHNESS_COLORS[activeData.freshnessStatus].fill
-                }}
-              >
-                {recoveryPct}%
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <h4 className="font-extrabold text-sm text-slate-900 dark:text-white truncate">
-                    {activeInfo.name}
-                  </h4>
-                  <span
-                    className="text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full"
-                    style={{
-                      backgroundColor: `${FRESHNESS_COLORS[activeData.freshnessStatus].fill}20`,
-                      color: FRESHNESS_COLORS[activeData.freshnessStatus].fill
-                    }}
-                  >
-                    {FRESHNESS_COLORS[activeData.freshnessStatus].label}
+      {/* Same height with or without a muscle, so choosing one never moves the page */}
+      <div className="mt-3 min-h-[5rem] flex items-center rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+        {activeMuscleId && activeData && activeLook ? (
+          <div className="w-full min-w-0 flex items-center gap-1 p-2">
+            <button
+              type="button"
+              onClick={() => setModalMuscle(activeMuscleId)}
+              title="See muscle details"
+              className="flex-1 min-w-0 min-h-11 px-2 py-1 flex items-center gap-1 rounded-xl text-left cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus-visible:outline-2 focus-visible:outline-blue-500"
+            >
+              <span className="min-w-0 flex-1" aria-live="polite">
+                <span className="block text-sm font-semibold text-slate-900 dark:text-white">
+                  {getMuscleBroName(MUSCLE_CATALOG[activeMuscleId].name)}
+                </span>
+                <span className={`block text-xs font-semibold tabular-nums ${activeLook.textClass}`}>
+                  {activeData.freshnessStatus === 'untrained'
+                    ? 'No recent sets'
+                    : `${getRecoveryPercentage(activeData)}% recovered`}
+                </span>
+                {activeData.freshnessStatus !== 'untrained' && (
+                  <span className="block text-xs text-slate-600 dark:text-slate-400">
+                    {formatTimeSinceTraining(activeData.daysSinceTraining, activeData.lastTrainedAt, new Date(), true)},{' '}
+                    {activeData.effectiveSets7d} sets this week
                   </span>
-                </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                  Last trained: {formatTimeSinceTraining(activeData.daysSinceTraining, activeData.lastTrainedAt, new Date(), true)} • {activeData.effectiveSets7d} sets (7d)
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {onTrainMuscle && (
-                <button
-                  type="button"
-                  onClick={e => {
-                    e.stopPropagation();
-                    onTrainMuscle(activeMuscleId);
-                  }}
-                  className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs flex items-center gap-1 shadow-sm transition-all"
-                >
-                  <Dumbbell className="w-3.5 h-3.5" />
-                  <span>Train</span>
-                </button>
-              )}
+                )}
+              </span>
+              <ChevronRight className="w-4 h-4 shrink-0 text-slate-500 dark:text-slate-400" />
+            </button>
+            {onTrainMuscle && (
               <button
                 type="button"
-                onClick={e => {
-                  e.stopPropagation();
-                  setSelectedMuscle(null);
-                  setHoveredMuscle(null);
-                  setModalMuscle(null);
-                }}
-                className="w-7 h-7 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                title="Deselect muscle"
-                aria-label="Deselect muscle"
+                onClick={() => onTrainMuscle(activeMuscleId)}
+                className="h-11 px-4 shrink-0 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
               >
-                <X className="w-4 h-4" />
+                <Dumbbell className="w-4 h-4 max-[359px]:hidden" />
+                Train
               </button>
-            </div>
+            )}
+            <button
+              type="button"
+              onClick={clearSelection}
+              aria-label="Clear muscle"
+              title="Clear muscle"
+              className="w-11 h-11 shrink-0 rounded-xl flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-500"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         ) : (
-          <div className="p-3 rounded-2xl bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200/60 dark:border-slate-800/60 text-center text-xs text-slate-500 dark:text-slate-400 flex items-center justify-center gap-2">
-            <span className="w-1.5 h-1.5 rounded-full bg-slate-400 dark:bg-slate-600" />
-            <span>Hover or tap any muscle group to inspect live biological recovery</span>
-          </div>
+          <p className="w-full px-4 text-center text-sm text-slate-600 dark:text-slate-400">
+            Tap a muscle to see how recovered it is
+          </p>
         )}
       </div>
 
-      {/* 4. Fitbod Recovery Status Legend */}
-      <div className="flex items-center justify-center gap-4 mt-4 text-[11px] text-slate-500 dark:text-slate-400 flex-wrap">
-        <div className="flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shadow-xs shadow-emerald-500/50" />
-          <span className="font-semibold text-slate-700 dark:text-slate-300">Recovered (100%)</span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-full bg-amber-500 shadow-xs shadow-amber-500/50" />
-          <span className="font-semibold text-slate-700 dark:text-slate-300">Moderate (70%)</span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-full bg-orange-500 shadow-xs shadow-orange-500/50" />
-          <span className="font-semibold text-slate-700 dark:text-slate-300">Recently Trained (40%)</span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shadow-xs shadow-rose-500/50" />
-          <span className="font-semibold text-slate-700 dark:text-slate-300">Fatigued (20%)</span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-full bg-slate-400 dark:bg-slate-600" />
-          <span className="font-semibold text-slate-700 dark:text-slate-300">Untrained</span>
-        </div>
-      </div>
+      <ul
+        aria-label="What the colours mean"
+        className="mt-4 grid grid-cols-5 gap-1 text-center text-[11px] leading-tight text-slate-600 dark:text-slate-300"
+      >
+        {KEY_ORDER.map(state => (
+          <li key={state} className="flex flex-col items-center gap-1">
+            <span className={`w-3 h-3 rounded-full ${RECOVERY_LOOK[state].dotClass}`} />
+            <span>{RECOVERY_LOOK[state].label}</span>
+            <span className="tabular-nums text-slate-500 dark:text-slate-400">{RECOVERY_LOOK[state].level}</span>
+          </li>
+        ))}
+      </ul>
 
-      {/* Modal Detail View on Click */}
       {modalMuscle && (
         <MuscleDetailModal
           muscleId={modalMuscle}
           muscleData={getEffectiveMuscleData(modalMuscle, musclesData) || musclesData[modalMuscle]}
-          onClose={() => {
-            setModalMuscle(null);
-            setSelectedMuscle(null);
-          }}
+          onClose={() => setModalMuscle(null)}
           onSelectForWorkout={onTrainMuscle}
         />
       )}

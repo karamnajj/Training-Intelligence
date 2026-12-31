@@ -17,140 +17,140 @@ export const MUSCLE_CATALOG: Record<MuscleId, MuscleInfo> = {
     name: 'Upper Chest (Clavicular Head)',
     category: 'chest',
     view: 'front',
-    description: 'Upper clavicular fibers of the pectoralis major. Primary driver in incline presses, incline flyes, and low-to-high cable crossovers for upper shelf mass.'
+    description: 'The top part of the chest. Incline presses, incline flyes and low-to-high cable flyes work it most.'
   },
   chest_mid: {
     id: 'chest_mid',
     name: 'Mid Chest (Sternal Head)',
     category: 'chest',
     view: 'front',
-    description: 'Main sternocostal fibers of the pectoralis major responsible for horizontal adduction. Targeted by flat bench presses, dumbbell presses, and pec deck flyes.'
+    description: 'The middle of the chest, which brings your arms together in front of you. Flat presses and pec deck flyes work it most.'
   },
   chest_lower: {
     id: 'chest_lower',
     name: 'Lower Chest (Abdominal Head)',
     category: 'chest',
     view: 'front',
-    description: 'Lower abdominal/costal head of the pectoralis major. Targeted by parallel bar dips, decline pressing, and high-to-low cable flyes.'
+    description: 'The bottom part of the chest. Dips, decline presses and high-to-low cable flyes work it most.'
   },
   pectoralis_major: {
     id: 'pectoralis_major',
     name: 'Chest (Pectoralis Major)',
     category: 'chest',
     view: 'front',
-    description: 'Main chest muscle complex spanning clavicular, sternal, and abdominal heads.'
+    description: 'The whole chest: upper, middle and lower.'
   },
   anterior_deltoid: {
     id: 'anterior_deltoid',
     name: 'Front Delts (Anterior Deltoid)',
     category: 'shoulders',
     view: 'front',
-    description: 'Front shoulder muscle assisting in forward arm flexion and overhead pressing.'
+    description: 'The front of the shoulder. It lifts your arm forward and helps with every overhead press.'
   },
   lateral_deltoid: {
     id: 'lateral_deltoid',
     name: 'Side Delts (Lateral Deltoid)',
     category: 'shoulders',
     view: 'both',
-    description: 'Side shoulder muscle responsible for arm abduction creating shoulder width and 3D delts.'
+    description: 'The side of the shoulder. It lifts your arm out to the side and makes your shoulders look wider.'
   },
   posterior_deltoid: {
     id: 'posterior_deltoid',
     name: 'Rear Delts (Posterior Deltoid)',
     category: 'shoulders',
     view: 'back',
-    description: 'Rear shoulder muscle crucial for shoulder joint integrity, horizontal abduction, and posterior 3D caps.'
+    description: 'The back of the shoulder. It pulls your arm backward and helps keep the shoulder stable.'
   },
   biceps: {
     id: 'biceps',
     name: 'Biceps (Biceps Brachii)',
     category: 'arms',
     view: 'front',
-    description: 'Front arm muscle responsible for elbow flexion, forearm supination, and peak arm fullness.'
+    description: 'The front of the upper arm. It bends the elbow and turns your palm up.'
   },
   triceps: {
     id: 'triceps',
     name: 'Triceps (Triceps Brachii)',
     category: 'arms',
     view: 'back',
-    description: 'Back arm muscle comprising lateral, long, and medial heads, responsible for elbow extension and 2/3 of arm size.'
+    description: 'The back of the upper arm. It straightens the elbow and makes up about two thirds of your arm size.'
   },
   forearms: {
     id: 'forearms',
     name: 'Forearms (Brachioradialis & Flexors)',
     category: 'arms',
     view: 'front',
-    description: 'Flexors, extensors, and brachioradialis controlling wrist movement and crushing grip strength.'
+    description: 'The muscles between elbow and wrist. They move the wrist and give you grip strength.'
   },
   rectus_abdominis: {
     id: 'rectus_abdominis',
     name: 'Abs (Rectus Abdominis)',
     category: 'core',
     view: 'front',
-    description: 'Front core abdominal six-pack wall providing spinal flexion and anterior trunk stability.'
+    description: 'The front of your core, the six-pack. It bends your upper body forward and keeps it steady.'
   },
   obliques: {
     id: 'obliques',
     name: 'Obliques (Internal & External Obliques)',
     category: 'core',
     view: 'front',
-    description: 'Side core musculature driving trunk rotation, waist taper, and lateral flexion.'
+    description: 'The sides of your core. They turn your upper body and bend it sideways.'
   },
   rhomboids: {
     id: 'rhomboids',
     name: 'Upper Back & Traps',
     category: 'back',
     view: 'back',
-    description: 'Upper back and trapezius complex powering scapular retraction, shrugs, horizontal rows, and neck/collar yoke thickness.'
+    description: 'The upper back and the muscles up to the neck. They pull your shoulder blades together and lift your shoulders, as in rows and shrugs.'
   },
   latissimus_dorsi: {
     id: 'latissimus_dorsi',
     name: 'Lats & Back',
     category: 'back',
     view: 'back',
-    description: 'Broadest muscle complex of the back creating the classic V-taper wing span through vertical pulls, pulldowns, rows, and deadlifts.'
+    description: 'The wide muscles down the sides of your back. Pull-ups, pulldowns and rows work them most and give the back its V shape.'
   },
   spinal_erectors: {
     id: 'spinal_erectors',
     name: 'Lower Back (Erector Spinae)',
     category: 'back',
     view: 'back',
-    description: 'Deep muscles running along the lumbar spine providing trunk extension, deadlift lockouts, and core bracing.'
+    description: 'The muscles along your lower spine. They keep your back straight in deadlifts and squats.'
   },
   gluteus: {
     id: 'gluteus',
     name: 'Glutes (Gluteus Maximus)',
     category: 'legs',
     view: 'back',
-    description: 'Primary hip extensors and stabilizers driving sprinting, squatting, hip thrusting, and deadlifting power.'
+    description: 'The muscles of your backside. They drive squats, hip thrusts, deadlifts and sprints.'
   },
   quadriceps: {
     id: 'quadriceps',
     name: 'Quads (Quadriceps Femoris)',
     category: 'legs',
     view: 'front',
-    description: 'Four-headed front thigh muscle group responsible for knee extension, squat depth, and leg sweep mass.'
+    description: 'The front of the thigh. It straightens the knee and does much of the work in squats, lunges and leg presses.'
   },
   hamstrings: {
     id: 'hamstrings',
     name: 'Hamstrings (Biceps Femoris)',
     category: 'legs',
     view: 'back',
-    description: 'Posterior thigh muscles responsible for knee flexion, RDL hip hinge power, and hamstring sweep.'
+    description: 'The back of the thigh. It bends the knee and does much of the work in Romanian deadlifts.'
   },
   calves: {
     id: 'calves',
     name: 'Calves (Gastrocnemius & Soleus)',
     category: 'legs',
     view: 'both',
-    description: 'Lower leg muscles driving plantarflexion, jumping, diamond calf development, and ankle stabilization.'
+    description: 'The back of the lower leg. It lifts your heels when you walk, run or jump, and keeps the ankle steady.'
   },
   adductors: {
     id: 'adductors',
     name: 'Inner Thighs (Adductor Complex)',
     category: 'legs',
     view: 'front',
-    description: 'Inner thigh muscles providing hip adduction, deep squat stability, and inner leg fullness.'
+    description: 'The inside of the thigh. It pulls your legs together and keeps you steady in deep squats.'
   }
 };
 
@@ -365,7 +365,7 @@ export function calculateMuscleExposures(
       freshnessStatus: 'untrained',
       volumeScore: 0,
       recentExercises: [],
-      recommendation: 'No recent training recorded. Fresh and primed for stimulus.'
+      recommendation: 'No recent training recorded. Ready to train.'
     };
   }
 
@@ -565,7 +565,7 @@ export function calculateMuscleExposures(
 
     if (data.daysSinceTraining === null) {
       data.freshnessStatus = 'untrained';
-      data.recommendation = 'No logged sessions yet. Ready for direct activation.';
+      data.recommendation = 'No logged sessions yet. Ready to train.';
     } else if (isArm && data.isIndirectOnly) {
       // FAST ARM RECOVERY FOR SPLIT TRAINING (Arnold Split, Upper Anterior/Posterior splits):
       // Arms were NOT directly trained (only secondary assistance in chest pressing or back pulling).
@@ -575,12 +575,12 @@ export function calculateMuscleExposures(
       if (daysSinceIndirect < 0.6) {
         // Trained earlier today as secondary synergist: light synergist fatigue only, never red!
         data.freshnessStatus = 'moderate';
-        data.recommendation = `${broName} received indirect synergist assistance today (compound chest/back work). Synergist fatigue is minor; fully recovered and primed for your direct arm workout tomorrow!`;
+        data.recommendation = `${broName} helped with your chest or back work today. That tires it only a little, so it will be ready for an arm workout tomorrow.`;
       } else {
         // Next day or later (e.g. Day 2 Shoulders & Arms of Arnold split, or 24h+ later):
         // Synergist fatigue has fully cleared! Arms are fresh (green) and ready to train.
         data.freshnessStatus = 'fresh';
-        data.recommendation = `${broName} recovered rapidly from indirect compound assistance (~${Math.max(1, Math.round(daysSinceIndirect))}d ago). Fresh, green, and primed for direct arm isolation today!`;
+        data.recommendation = `${broName} only helped with other lifts (~${Math.max(1, Math.round(daysSinceIndirect))}d ago) and has recovered. Ready for arm exercises today.`;
       }
     } else if (isArm && hasDirectRecently) {
       // Direct arm training occurred (curls, pushdowns, skull crushers, etc.)
@@ -588,48 +588,48 @@ export function calculateMuscleExposures(
       const timeDirectStr = formatTimeSinceTraining(daysSinceDirect, data.lastDirectTrainedAt, referenceDate, false);
       if (daysSinceDirect <= 0.8 && (data.directSets7d || 0) >= 6) {
         data.freshnessStatus = 'high_recent_exposure';
-        data.recommendation = `${broName} underwent heavy direct isolation loading (~${timeDirectStr}). Allow full systemic recovery before high intensity.`;
+        data.recommendation = `${broName} worked hard recently (~${timeDirectStr}). Let it recover before training it hard again.`;
       } else if (daysSinceDirect <= 2.2 || ((data.directSets7d || 0) >= 6 && daysSinceDirect <= 3.2)) {
         data.freshnessStatus = 'recently_trained';
-        data.recommendation = `Moderate recovery phase (~${timeDirectStr}). Light accessory work or active recovery is suitable.`;
+        data.recommendation = `Still recovering (~${timeDirectStr}). Light work is fine.`;
       } else if (daysSinceDirect <= 3.5 || data.effectiveSets7d >= 6) {
         data.freshnessStatus = 'moderate';
-        data.recommendation = `Mostly recovered (~${timeDirectStr}). Primed for moderate to high volume direct arm training today.`;
+        data.recommendation = `Mostly recovered (~${timeDirectStr}). Ready for a normal arm workout today.`;
       } else {
         data.freshnessStatus = 'fresh';
-        data.recommendation = `Fully recovered & supercompensated (${timeDirectStr} since direct stimulus). Prime target for direct arm blast!`;
+        data.recommendation = `Fully recovered (last trained directly: ${timeDirectStr}). A good day to train arms.`;
       }
     } else if (data.isIndirectOnly) {
       // Non-arm muscle that received ONLY indirect assistance (e.g. rear delts or lower back as secondary)
       const daysSinceIndirect = data.daysSinceIndirectTraining ?? data.daysSinceTraining ?? 99;
       if (daysSinceIndirect === 0) {
         data.freshnessStatus = 'recently_trained';
-        data.recommendation = `${broName} assisted in compound movements today. Recovering fast without direct tissue trauma.`;
+        data.recommendation = `${broName} only helped with other lifts today, so it will recover quickly.`;
       } else if (daysSinceIndirect <= 1.5) {
         data.freshnessStatus = 'moderate';
-        data.recommendation = `${broName} received indirect assistance (~1d ago). Synergist fatigue is mostly dissipated; ready for direct training.`;
+        data.recommendation = `${broName} helped with other lifts (~1d ago) and is mostly recovered. Ready to train.`;
       } else {
         data.freshnessStatus = 'fresh';
-        data.recommendation = `Fully recovered & supercompensated (${daysSinceIndirect}d since assistance). Prime target for today's workout.`;
+        data.recommendation = `Fully recovered (last helped ${daysSinceIndirect}d ago). A good choice for today.`;
       }
     } else {
       // Standard direct loading for compound / main muscle groups (Chest, Lats, Quads, Hamstrings, Glutes, Delts, etc.)
       if (data.daysSinceTraining <= 0.8 && data.effectiveSets7d >= 6) {
         data.freshnessStatus = 'high_recent_exposure';
         const timeAgoStr = formatTimeSinceTraining(data.daysSinceTraining, data.lastTrainedAt, referenceDate, false);
-        data.recommendation = `${broName} underwent heavy recent loading (~${timeAgoStr}). Allow full systemic recovery before high intensity.`;
+        data.recommendation = `${broName} worked hard recently (~${timeAgoStr}). Let it recover before training it hard again.`;
       } else if (data.daysSinceTraining <= 2.2 || (data.effectiveSets7d >= 8 && data.daysSinceTraining <= 3.2)) {
         data.freshnessStatus = 'recently_trained';
         const timeAgoStr = formatTimeSinceTraining(data.daysSinceTraining, data.lastTrainedAt, referenceDate, false);
-        data.recommendation = `Moderate recovery phase (~${timeAgoStr}). Light accessory work or active recovery is suitable.`;
+        data.recommendation = `Still recovering (~${timeAgoStr}). Light work is fine.`;
       } else if (data.daysSinceTraining <= 4 || data.effectiveSets7d >= 4) {
         data.freshnessStatus = 'moderate';
         const timeAgoStr = formatTimeSinceTraining(data.daysSinceTraining, data.lastTrainedAt, referenceDate, false);
-        data.recommendation = `Mostly recovered (~${timeAgoStr}). Primed for moderate to high volume training today.`;
+        data.recommendation = `Mostly recovered (~${timeAgoStr}). Ready for a normal workout today.`;
       } else {
         data.freshnessStatus = 'fresh';
         const timeAgoStr = formatTimeSinceTraining(data.daysSinceTraining, data.lastTrainedAt, referenceDate, false);
-        data.recommendation = `Fully recovered & supercompensated (${timeAgoStr} since stimulus). Prime target for today's training session.`;
+        data.recommendation = `Fully recovered (last trained: ${timeAgoStr}). A good choice for today.`;
       }
     }
   }
@@ -1507,12 +1507,12 @@ function formatGoalName(goal?: UserProfile['primaryGoal']): string {
     case 'endurance':
       return 'Endurance';
     case 'recomposition':
-      return 'Recomposition';
+      return 'Fat loss and muscle';
     case 'general_fitness':
-      return 'General Fitness';
+      return 'General fitness';
     case 'hypertrophy':
     default:
-      return 'Hypertrophy';
+      return 'Muscle growth';
   }
 }
 
@@ -1556,24 +1556,24 @@ export function generateCoachInsight(
   if (!lastWorkout) {
     const goalCue =
       goal === 'strength'
-        ? 'heavy compound progression and neural readiness'
+        ? 'how your heavy lifts grow'
         : goal === 'endurance'
-        ? 'work capacity and high-rep muscular stamina'
+        ? 'how many reps you can keep up'
         : goal === 'recomposition'
-        ? 'high-tension stimulus paired with steady weekly volume'
-        : 'mechanical tension and optimal weekly set volume';
+        ? 'your hard sets and steady weekly training'
+        : 'your hard sets each week';
 
     return {
       category: 'readiness',
-      badge: `${goalName} Onboarding`,
+      badge: `Goal: ${goalName}`,
       badgeType: 'emerald',
-      title: `Ready for Day One, ${firstName}`,
-      summary: `Your ${weeklyTarget}-day/week ${goalName.toLowerCase()} profile is calibrated${athleteAge ? ` for age-${athleteAge} recovery kinetics` : ''}. Log your first session so I can start tracking ${goalCue} and personal records.`,
-      actionItem: `Open with ${radar.suggestedFocusToday.title} (~${radar.suggestedFocusToday.estimatedDurationMinutes}m) to establish your baseline numbers.`,
+      title: `Ready for your first workout, ${firstName}?`,
+      summary: `Your plan is ${weeklyTarget} days a week${athleteAge ? `, with recovery estimates for age ${athleteAge}` : ''}. Log your first workout and I can start tracking ${goalCue} and your records.`,
+      actionItem: `Start with ${radar.suggestedFocusToday.title}, about ${radar.suggestedFocusToday.estimatedDurationMinutes} min, to get your starting numbers.`,
       statsPills: [
         { label: 'Goal', value: goalName },
-        { label: 'Schedule', value: `${weeklyTarget}d / week` },
-        { label: 'First Focus', value: radar.suggestedFocusToday.title.split(' ')[0] }
+        { label: 'Schedule', value: `${weeklyTarget} days a week` },
+        { label: 'Start with', value: radar.suggestedFocusToday.title.split(' ')[0] }
       ]
     };
   }
@@ -1595,26 +1595,26 @@ export function generateCoachInsight(
         : `${totalTonnageKg.toLocaleString()} ${unit}`;
 
     const birthdayTitles = [
-      `Happy Birthday, ${firstName}! 🎂`,
-      `Birthday Gains Mode, ${firstName} 🎉`,
-      `Another Year Stronger, ${firstName}! 🎈`
+      `Happy birthday, ${firstName}!`,
+      `It's your birthday, ${firstName}!`,
+      `Another year stronger, ${firstName}!`
     ];
     const birthdaySummaries = [
-      `${sortedWorkouts.length} logged sessions and ${tonnageDisplay} moved to date—your consistency speaks for itself${topPR ? `, topped by your ${topPR.maxWeightKg} ${unit} ${topPR.exerciseName}` : ''}. Enjoy today however you like!`,
-      `Wishing you a massive birthday, ${firstName}! You've built a ${sortedWorkouts.length}-workout foundation${streakDays > 0 ? ` and a live ${streakDays}-day streak` : ''}. Hit some fun lifts or celebrate completely guilt-free.`
+      `So far you have logged ${sortedWorkouts.length} workouts and lifted ${tonnageDisplay}${topPR ? `, with a best of ${topPR.maxWeightKg} ${unit} on ${topPR.exerciseName}` : ''}. Enjoy today however you like!`,
+      `Have a great day, ${firstName}! You have logged ${sortedWorkouts.length} workouts${streakDays > 0 ? ` and have a ${streakDays}-day streak` : ''}. Do some lifts you enjoy, or take the day off.`
     ];
 
     return {
       category: 'celebration',
-      badge: 'Happy Birthday! 🎂',
+      badge: 'Happy birthday',
       badgeType: 'purple',
       title: pickVariant(birthdayTitles, `bday-${now.getFullYear()}-${firstName}`),
       summary: pickVariant(birthdaySummaries, `bday-sum-${sortedWorkouts.length}`),
-      actionItem: `Zero pressure today—if you train, pick your favorite movement (${topPR ? topPR.exerciseName : radar.suggestedFocusToday.title}) and keep it fun.`,
+      actionItem: `No pressure today. If you train, pick a favorite (${topPR ? topPR.exerciseName : radar.suggestedFocusToday.title}) and keep it fun.`,
       statsPills: [
         { label: 'Workouts', value: `${sortedWorkouts.length} logged` },
-        { label: 'Lifetime Load', value: tonnageDisplay },
-        { label: 'Milestone', value: athleteAge ? `Age ${athleteAge}` : 'Birthday' }
+        { label: 'Lifted, all time', value: tonnageDisplay },
+        { label: 'Today', value: athleteAge ? `Age ${athleteAge}` : 'Birthday' }
       ]
     };
   }
@@ -1757,17 +1757,17 @@ export function generateCoachInsight(
         : null;
 
     const deltaClause = weightJump
-      ? ` (+${weightJump} ${unit} heavier than your previous ${topPR.prevBestWeightKg} ${unit} best)`
+      ? ` (${weightJump} ${unit} more than your old best of ${topPR.prevBestWeightKg} ${unit})`
       : e1rmJump
-      ? `, pushing your est. 1RM up +${e1rmJump} ${unit} to ${topPR.e1rm} ${unit}`
+      ? `, which raises your estimated 1RM by ${e1rmJump} ${unit} to ${topPR.e1rm} ${unit}`
       : '';
 
     const recoveryGoalCue =
       goal === 'strength'
-        ? `Keep CNS fatigue low tomorrow so heavy neural output stays sharp for your next ${weeklyTarget}d/wk block.`
+        ? `Take it easy tomorrow so you are fresh for heavy lifts. Your plan is ${weeklyTarget} days a week.`
         : goal === 'hypertrophy'
-        ? `Prioritize 7–9h sleep and protein tonight—mechanical tension only turns into tissue when you recover.`
-        : `Lock in hydration and steady protein today to bank the adaptation from ${lastWorkout.name || 'that session'}.`;
+        ? `Get 7 to 9 hours of sleep and enough protein tonight. Muscle grows while you recover.`
+        : `Drink enough and eat enough protein today to get the most out of ${lastWorkout.name || 'that workout'}.`;
 
     const nextTargetMuscle = recoveredNames.length > 0 ? recoveredNames.slice(0, 2).join(' & ') : radar.suggestedFocusToday.title;
 
@@ -1778,15 +1778,15 @@ export function generateCoachInsight(
     if (workoutPRs.length >= 2 && secondPR) {
       candidates.push({
         category: 'overload',
-        badge: `${workoutPRs.length}x PR Session`,
+        badge: `${workoutPRs.length} records in one workout`,
         badgeType: 'emerald',
-        title: `${firstName}, ${workoutPRs.length} New Records in ${lastWorkout.name || 'One Session'}`,
-        summary: `You swept ${topPR.exerciseName} (${weightLabel} × ${topPR.reps}) and ${secondPR.exerciseName} (${secondPR.weightKg > 0 ? `${secondPR.weightKg} ${unit}` : 'BW'} × ${secondPR.reps}) ${timeSinceString}${lastVolKg > 0 ? ` across ${lastVolKg.toLocaleString()} ${unit} total volume` : ''}.`,
-        actionItem: `With ${workoutPRs.length} peak efforts logged, rotate fresh focus onto ${nextTargetMuscle} next.`,
+        title: `${workoutPRs.length} new records in ${lastWorkout.name || 'one workout'}, ${firstName}`,
+        summary: `You set records on ${topPR.exerciseName} (${weightLabel} × ${topPR.reps}) and ${secondPR.exerciseName} (${secondPR.weightKg > 0 ? `${secondPR.weightKg} ${unit}` : 'BW'} × ${secondPR.reps}) ${timeSinceString}${lastVolKg > 0 ? ` and lifted ${lastVolKg.toLocaleString()} ${unit} in total` : ''}.`,
+        actionItem: `After ${workoutPRs.length} records, train something fresh next: ${nextTargetMuscle}.`,
         statsPills: [
-          { label: 'Top PR', value: `${topPR.exerciseName.split(' ')[0]} ${weightLabel}` },
-          { label: 'PRs Hit', value: `${workoutPRs.length} lifts` },
-          { label: 'Est. 1RM', value: topPR.e1rm > 0 ? `${topPR.e1rm} ${unit}` : `${topPR.reps} reps` }
+          { label: 'Best record', value: `${topPR.exerciseName.split(' ')[0]} ${weightLabel}` },
+          { label: 'Records', value: `${workoutPRs.length} lifts` },
+          { label: '1RM, about', value: topPR.e1rm > 0 ? `${topPR.e1rm} ${unit}` : `${topPR.reps} reps` }
         ]
       });
     }
@@ -1795,18 +1795,18 @@ export function generateCoachInsight(
     if (prStreakWorkouts >= 2) {
       candidates.push({
         category: 'overload',
-        badge: `${prStreakWorkouts}-Session PR Run`,
+        badge: `Records ${prStreakWorkouts} workouts in a row`,
         badgeType: 'emerald',
-        title: `${prStreakWorkouts} Straight Workouts With a PR`,
-        summary: `${topPR.exerciseName} hit ${weightLabel} × ${topPR.reps} ${timeSinceString}${deltaClause}. That makes ${prStreakWorkouts} consecutive sessions setting a benchmark without stalling.`,
+        title: `A record in each of your last ${prStreakWorkouts} workouts`,
+        summary: `You did ${weightLabel} × ${topPR.reps} on ${topPR.exerciseName} ${timeSinceString}${deltaClause}. That makes ${prStreakWorkouts} workouts in a row with a new record.`,
         actionItem:
           prStreakWorkouts >= 4
-            ? `Momentum is high, ${firstName}—keep rep quality strict on ${topPR.exerciseName} and don't skip warm-up ramps next week.`
+            ? `Keep it going, ${firstName}. Use good form on ${topPR.exerciseName} and don't skip your warm-up sets next week.`
             : `${recoveryGoalCue}`,
         statsPills: [
-          { label: 'PR Streak', value: `${prStreakWorkouts} sessions` },
-          { label: 'Peak Lift', value: `${weightLabel} × ${topPR.reps}` },
-          { label: 'Weekly Pace', value: `${weeklyCount}/${weeklyTarget} logged` }
+          { label: 'In a row', value: `${prStreakWorkouts} workouts` },
+          { label: 'Best set', value: `${weightLabel} × ${topPR.reps}` },
+          { label: 'This week', value: `${weeklyCount} of ${weeklyTarget}` }
         ]
       });
     }
@@ -1815,15 +1815,15 @@ export function generateCoachInsight(
     if (weightJump || e1rmJump) {
       candidates.push({
         category: 'overload',
-        badge: weightJump ? `+${weightJump} ${unit} PR` : `+${e1rmJump} ${unit} e1RM`,
+        badge: weightJump ? `+${weightJump} ${unit} PR` : `+${e1rmJump} ${unit} on your 1RM`,
         badgeType: 'emerald',
-        title: `${topPR.exerciseName} Climbed to ${weightLabel} × ${topPR.reps}`,
-        summary: `Your ${lastWorkout.name || 'last session'} (${timeSinceString}) broke past your prior ${topPR.exerciseName} ceiling${deltaClause}${volDiffPct !== null && volDiffPct >= 5 ? `, with overall session tonnage ${volDiffPct}% above your recent average` : ''}.`,
-        actionItem: `Next time you program ${topPR.exerciseName}, aim to consolidate ${weightLabel} for +1 clean rep before bumping weight again.`,
+        title: `${topPR.exerciseName} is up to ${weightLabel} × ${topPR.reps}`,
+        summary: `In ${lastWorkout.name || 'your last workout'} (${timeSinceString}) you beat your old best on ${topPR.exerciseName}${deltaClause}${volDiffPct !== null && volDiffPct >= 5 ? `. You also lifted ${volDiffPct}% more in total than your recent average` : ''}.`,
+        actionItem: `Next time you do ${topPR.exerciseName}, try for one more good rep at ${weightLabel} before you add weight.`,
         statsPills: [
-          { label: 'New Best', value: `${weightLabel} × ${topPR.reps}` },
-          { label: 'Gain', value: weightJump ? `+${weightJump} ${unit}` : `+${e1rmJump} ${unit} 1RM` },
-          { label: 'Est. 1RM', value: topPR.e1rm > 0 ? `${topPR.e1rm} ${unit}` : 'BW Peak' }
+          { label: 'New best', value: `${weightLabel} × ${topPR.reps}` },
+          { label: 'Up by', value: weightJump ? `+${weightJump} ${unit}` : `+${e1rmJump} ${unit} 1RM` },
+          { label: '1RM, about', value: topPR.e1rm > 0 ? `${topPR.e1rm} ${unit}` : 'Bodyweight' }
         ]
       });
     }
@@ -1831,32 +1831,32 @@ export function generateCoachInsight(
     // Variant D: Rep-range / volume density PR angle
     candidates.push({
       category: 'overload',
-      badge: topPR.reps >= 10 ? 'High-Rep PR' : 'Strength Benchmark',
+      badge: topPR.reps >= 10 ? 'New high-rep record' : 'New strength record',
       badgeType: 'emerald',
-      title: `${topPR.exerciseName}: ${weightLabel} × ${topPR.reps} Locked In`,
-      summary: `Strong ${goalName.toLowerCase()} execution ${timeSinceString}—${topPR.reps} quality reps at ${weightLabel} across ${lastSets} total working sets${streakDays > 1 ? ` while keeping your ${streakDays}-day streak alive` : ''}.`,
-      actionItem: `${recoveredNames.length > 0 ? `${nextTargetMuscle} are fresh next` : recoveryGoalCue}`,
+      title: `New record on ${topPR.exerciseName}: ${weightLabel} × ${topPR.reps}`,
+      summary: `You did ${topPR.reps} reps at ${weightLabel} ${timeSinceString}, in a workout of ${lastSets} sets${streakDays > 1 ? `, and kept your ${streakDays}-day streak going` : ''}.`,
+      actionItem: `${recoveredNames.length > 0 ? `Train what has recovered: ${nextTargetMuscle}.` : recoveryGoalCue}`,
       statsPills: [
-        { label: 'PR Set', value: `${weightLabel} × ${topPR.reps}` },
-        { label: 'Session Vol', value: `${lastVolKg.toLocaleString()} ${unit}` },
-        { label: 'Est. 1RM', value: topPR.e1rm > 0 ? `${topPR.e1rm} ${unit}` : `${topPR.reps} reps` }
+        { label: 'Record set', value: `${weightLabel} × ${topPR.reps}` },
+        { label: 'Lifted', value: `${lastVolKg.toLocaleString()} ${unit}` },
+        { label: '1RM, about', value: topPR.e1rm > 0 ? `${topPR.e1rm} ${unit}` : `${topPR.reps} reps` }
       ]
     });
 
     // Variant E: Streak + Recovery handoff angle
     candidates.push({
       category: 'overload',
-      badge: 'New Benchmark 🏆',
+      badge: 'New record',
       badgeType: 'emerald',
-      title: `Breakthrough on ${topPR.exerciseName}, ${firstName}`,
-      summary: `Hitting ${weightLabel} × ${topPR.reps} ${timeSinceString}${lastDurationMin > 0 ? ` inside a ${lastDurationMin}-minute ${lastWorkout.name || 'session'}` : ''} shows your ${goalName.toLowerCase()} work is converting into measurable strength.`,
+      title: `New best on ${topPR.exerciseName}, ${firstName}`,
+      summary: `You did ${weightLabel} × ${topPR.reps} ${timeSinceString}${lastDurationMin > 0 ? ` in ${lastWorkout.name || 'a workout'} (${lastDurationMin} min)` : ''}. Your training is making you stronger.`,
       actionItem: fatiguedNames.length > 0
-        ? `Let ${fatiguedNames.slice(0, 2).join(' & ')} recharge; pivot to ${radar.suggestedFocusToday.title} when you're back.`
+        ? `Give ${fatiguedNames.slice(0, 2).join(' & ')} a rest and do ${radar.suggestedFocusToday.title} next.`
         : recoveryGoalCue,
       statsPills: [
-        { label: 'Top Lift', value: `${weightLabel} × ${topPR.reps}` },
-        { label: 'Duration', value: `${lastDurationMin}m` },
-        { label: 'Streak', value: `${streakDays}d` }
+        { label: 'Best set', value: `${weightLabel} × ${topPR.reps}` },
+        { label: 'Duration', value: `${lastDurationMin} min` },
+        { label: 'Streak', value: `${streakDays} ${streakDays === 1 ? 'day' : 'days'}` }
       ]
     });
 
@@ -1909,58 +1909,58 @@ export function generateCoachInsight(
       ? [
           {
             category: 'checkin',
-            badge: 'Volume Phase Note',
+            badge: 'Lighter weight, more reps',
             badgeType: 'blue',
-            title: `Controlled ${u.actualReps}-Rep Work on ${u.name}`,
-            summary: `You used ${u.actualWeight} ${unit} × ${u.actualReps} ${timeSinceString} (${u.dropPercent}% below your ${u.expectedWeight} ${unit} max). Pushing higher reps at lighter load builds great hypertrophy stimulus without joint wear.`,
-            actionItem: `Keep eccentric tempo slow on lighter days; when you return to heavier sets, aim for ${Math.round(u.expectedWeight * 0.85)} ${unit}.`,
+            title: `Sets of ${u.actualReps} on ${u.name}`,
+            summary: `You did ${u.actualWeight} ${unit} × ${u.actualReps} ${timeSinceString}, ${u.dropPercent}% below your best of ${u.expectedWeight} ${unit}. Lighter sets with more reps still build muscle and are easier on your joints.`,
+            actionItem: `Lower the weight slowly on lighter days. When you go heavier again, aim for ${Math.round(u.expectedWeight * 0.85)} ${unit}.`,
             statsPills: [
-              { label: 'Top Set', value: `${u.actualWeight} ${unit} × ${u.actualReps}` },
-              { label: 'All-Time Best', value: `${u.expectedWeight} ${unit}` },
-              { label: 'Focus', value: 'Rep Quality' }
+              { label: 'Best set', value: `${u.actualWeight} ${unit} × ${u.actualReps}` },
+              { label: 'Record', value: `${u.expectedWeight} ${unit}` },
+              { label: 'Focus', value: 'Good form' }
             ]
           },
           {
             category: 'checkin',
-            badge: 'Tempo & Tension',
+            badge: 'Light day',
             badgeType: 'blue',
-            title: `${u.name}: Light Load, High Density`,
-            summary: `Logging ${u.actualReps} reps at ${u.actualWeight} ${unit} ${timeSinceString} shifts stress cleanly into muscular endurance and joint-friendly ${goalName.toLowerCase()} volume.`,
-            actionItem: `Track whether soreness rebounds faster this week—if joints feel great, ramp weight back up by 5–10% next session.`,
+            title: `Lighter weight, more reps on ${u.name}`,
+            summary: `You did ${u.actualReps} reps at ${u.actualWeight} ${unit} ${timeSinceString}. That trains endurance and is easy on your joints.`,
+            actionItem: `Notice how sore you are this week. If your joints feel good, add 5 to 10% next time.`,
             statsPills: [
-              { label: 'Load vs Max', value: `-${u.dropPercent}%` },
-              { label: 'Reps Hit', value: `${u.actualReps} reps` },
-              { label: 'Weekly Pace', value: `${weeklyCount}/${weeklyTarget}d` }
+              { label: 'Compared with best', value: `-${u.dropPercent}%` },
+              { label: 'Reps', value: `${u.actualReps} reps` },
+              { label: 'This week', value: `${weeklyCount} of ${weeklyTarget}` }
             ]
           }
         ]
       : [
           {
             category: 'checkin',
-            badge: 'Smart Autoregulation',
+            badge: 'Lighter than usual',
             badgeType: 'amber',
-            title: `Load Check on ${u.name}`,
-            summary: `Top set on ${u.name} was ${u.actualWeight} ${unit} × ${u.actualReps} ${timeSinceString} vs your ${u.expectedWeight} ${unit} record.${isHighFrequencyWeek ? ` With ${weeklyCount} sessions already logged this week, backing off weight prevents systemic burnout.` : ' Adjusting load on lower-energy days keeps form crisp.'}`,
-            actionItem: `Prioritize sleep and thorough ramp-up sets next session; test ${Math.round(u.expectedWeight * 0.85)} ${unit} only if warm-ups feel snappy.`,
+            title: `You went lighter on ${u.name}`,
+            summary: `Your best set was ${u.actualWeight} ${unit} × ${u.actualReps} ${timeSinceString}. Your record is ${u.expectedWeight} ${unit}.${isHighFrequencyWeek ? ` You have already trained ${weeklyCount} times this week, so going lighter helps you avoid overdoing it.` : ' Going lighter on a low-energy day helps you keep good form.'}`,
+            actionItem: `Sleep well and warm up fully next time. Try ${Math.round(u.expectedWeight * 0.85)} ${unit} only if the warm-up feels easy.`,
             statsPills: [
-              { label: 'Session Top', value: `${u.actualWeight} ${unit}` },
-              { label: 'Best Max', value: `${u.expectedWeight} ${unit}` },
-              { label: 'Weekly Load', value: `${weeklyCount}/${weeklyTarget}d` }
+              { label: 'Best set', value: `${u.actualWeight} ${unit}` },
+              { label: 'Record', value: `${u.expectedWeight} ${unit}` },
+              { label: 'This week', value: `${weeklyCount} of ${weeklyTarget}` }
             ]
           },
           {
             category: 'checkin',
-            badge: 'Readiness Check',
+            badge: 'Lighter than usual',
             badgeType: 'amber',
-            title: `Pacing ${u.name}, ${firstName}`,
-            summary: `Dropping ${u.dropPercent}% below your ${u.expectedWeight} ${unit} peak on ${u.name} ${timeSinceString} is a smart call if grip, joints, or sleep weren't 100%. Long-term progress rewards consistency over ego lifting.`,
+            title: `An easier day on ${u.name}, ${firstName}`,
+            summary: `You went ${u.dropPercent}% below your ${u.expectedWeight} ${unit} best on ${u.name} ${timeSinceString}. That is a good choice if your grip, joints or sleep were off. Training regularly matters more than going heavy every time.`,
             actionItem: recoveredNames.length > 0
-              ? `Give ${u.name} an extra day to bounce back and lean into ${recoveredNames.slice(0, 2).join(' & ')} next.`
-              : `Take a clean recovery day or light mobility work before loading heavy again.`,
+              ? `Give ${u.name} an extra day and train ${recoveredNames.slice(0, 2).join(' & ')} next.`
+              : `Take a rest day or do some light stretching before you go heavy again.`,
             statsPills: [
-              { label: 'Adjustment', value: `-${u.dropPercent}%` },
+              { label: 'Compared with best', value: `-${u.dropPercent}%` },
               { label: 'Goal', value: goalName },
-              { label: 'Approach', value: 'Joint-Safe' }
+              { label: 'Good for', value: 'Your joints' }
             ]
           }
         ];
@@ -1974,10 +1974,10 @@ export function generateCoachInsight(
     const volComparisonText =
       volDiffPct !== null
         ? volDiffPct >= 10
-          ? ` (${volDiffPct}% higher volume than your recent average)`
+          ? ` (${volDiffPct}% more than your recent average)`
           : volDiffPct <= -10
-          ? ` (${Math.abs(volDiffPct)}% lighter—great active-recovery pacing)`
-          : ` (right in line with your ${avgPriorVolumeKg.toLocaleString()} ${unit} average)`
+          ? ` (${Math.abs(volDiffPct)}% less than your recent average, a good easier day)`
+          : ` (close to your average of ${avgPriorVolumeKg.toLocaleString()} ${unit})`
         : '';
 
     const fatigueFocus = fatiguedNames.length > 0 ? fatiguedNames.slice(0, 2).join(' & ') : 'the muscles you just trained';
@@ -1986,43 +1986,43 @@ export function generateCoachInsight(
     const recoveryVariants: CoachInsightData[] = [
       {
         category: 'recovery',
-        badge: `Trained ${hoursAgo}h ago`,
+        badge: `Trained ${hoursAgo === 1 ? '1 hour' : `${hoursAgo} hours`} ago`,
         badgeType: 'amber',
-        title: `Post-Session Recovery: ${lastWorkout.name || 'Latest Lift'}`,
-        summary: `You moved ${lastVolKg.toLocaleString()} ${unit} across ${lastSets} sets ${timeSinceString}${volComparisonText}. ${fatigueFocus} are actively repairing right now.`,
+        title: `Recovering from ${lastWorkout.name || 'your last workout'}`,
+        summary: `You lifted ${lastVolKg.toLocaleString()} ${unit} in ${lastSets} sets ${timeSinceString}${volComparisonText}. Still recovering: ${fatigueFocus}.`,
         actionItem: recoveredNames.length > 0
-          ? `If you train again tomorrow, target fresh ${freshTargets} while letting ${fatigueFocus} rest.`
-          : `Take a rest day or light walk so protein synthesis catches up before your next lift.`,
+          ? `If you train tomorrow, do ${freshTargets} and let ${fatigueFocus} rest.`
+          : `Take a rest day or a light walk so your muscles can recover before the next workout.`,
         statsPills: [
-          { label: 'Volume', value: `${lastVolKg.toLocaleString()} ${unit}` },
-          { label: 'Delta vs Avg', value: volDiffPct !== null ? `${volDiffPct >= 0 ? '+' : ''}${volDiffPct}%` : `${lastSets} sets` },
-          { label: 'Ready Next', value: recoveredNames[0] || radar.suggestedFocusToday.title.split(' ')[0] }
+          { label: 'Lifted', value: `${lastVolKg.toLocaleString()} ${unit}` },
+          { label: 'Against average', value: volDiffPct !== null ? `${volDiffPct >= 0 ? '+' : ''}${volDiffPct}%` : `${lastSets} sets` },
+          { label: 'Ready next', value: recoveredNames[0] || radar.suggestedFocusToday.title.split(' ')[0] }
         ]
       },
       {
         category: 'recovery',
-        badge: `${streakDays > 0 ? `${streakDays}d Streak Active` : `Logged ${hoursAgo}h Ago`}`,
+        badge: `${streakDays > 0 ? `${streakDays}-day streak` : `Trained ${hoursAgo === 1 ? '1 hour' : `${hoursAgo} hours`} ago`}`,
         badgeType: 'amber',
-        title: `${lastSets} Working Sets Banked, ${firstName}`,
-        summary: `That ${lastDurationMin}-minute ${lastWorkout.name || 'session'} pushed weekly volume to ${radar.weeklyVolumeKg.toLocaleString()} ${unit} (${weeklyCount}/${weeklyTarget} weekly target).${athleteAge && athleteAge >= 35 ? ' At your profile age, quality sleep tonight boosts tissue repair significantly.' : ' Hydrate and hit your protein target tonight.'}`,
-        actionItem: `Tomorrow's best lane is ${radar.suggestedFocusToday.title} (~${radar.suggestedFocusToday.estimatedDurationMinutes}m) or an earned rest freeze.`,
+        title: `${lastSets} sets done, ${firstName}`,
+        summary: `With ${lastWorkout.name || 'your last workout'} (${lastDurationMin} min) you have lifted ${radar.weeklyVolumeKg.toLocaleString()} ${unit} this week, in ${weeklyCount} of ${weeklyTarget} planned workouts.${athleteAge && athleteAge >= 35 ? ' At your age, good sleep tonight helps your muscles repair a lot.' : ' Drink enough and get your protein tonight.'}`,
+        actionItem: `Tomorrow, do ${radar.suggestedFocusToday.title} (about ${radar.suggestedFocusToday.estimatedDurationMinutes} min) or take a rest day.`,
         statsPills: [
-          { label: 'Duration', value: `${lastDurationMin}m` },
-          { label: 'Weekly Pace', value: `${weeklyCount}/${weeklyTarget}d` },
-          { label: 'Fatigued', value: fatiguedNames[0] || 'Recovering' }
+          { label: 'Duration', value: `${lastDurationMin} min` },
+          { label: 'This week', value: `${weeklyCount} of ${weeklyTarget}` },
+          { label: 'Needs rest', value: fatiguedNames[0] || 'Recovering' }
         ]
       },
       {
         category: 'recovery',
-        badge: 'Anatomical Handoff',
+        badge: 'Time to switch muscles',
         badgeType: 'blue',
-        title: `${fatigueFocus} Recharging`,
-        summary: `After ${lastVolKg.toLocaleString()} ${unit} ${timeSinceString}, ${fatigueFocus} need ~36–48h to supercompensate for ${goalName.toLowerCase()}, while ${freshTargets} sit near 100% readiness.`,
-        actionItem: `Keep ${fatigueFocus} off heavy load next session; queue up ${radar.suggestedFocusToday.title}.`,
+        title: `Let ${fatigueFocus} rest`,
+        summary: `You lifted ${lastVolKg.toLocaleString()} ${unit} ${timeSinceString}. Allow about 36 to 48 hours of rest for ${fatigueFocus}. Close to 100% recovered: ${freshTargets}.`,
+        actionItem: `Next workout, go easy on ${fatigueFocus} and do ${radar.suggestedFocusToday.title}.`,
         statsPills: [
-          { label: 'Last Load', value: `${lastVolKg.toLocaleString()} ${unit}` },
-          { label: 'Fresh Muscles', value: `${radar.recoveredMuscles.length} ready` },
-          { label: 'Next Lane', value: radar.suggestedFocusToday.title.split(' ')[0] }
+          { label: 'Last lifted', value: `${lastVolKg.toLocaleString()} ${unit}` },
+          { label: 'Recovered', value: `${radar.recoveredMuscles.length} ready` },
+          { label: 'Next', value: radar.suggestedFocusToday.title.split(' ')[0] }
         ]
       }
     ];
@@ -2033,33 +2033,33 @@ export function generateCoachInsight(
   // 5. Case: Imbalance check (Push vs Pull) — Personalized with ratio & specific pulling targets
   if (radar.pushPullRatio > 1.5 && radar.weeklyWorkoutsCount >= 2) {
     const balanceSeed = `bal-${lastWorkout.id}-${dayKey}-${Math.round(radar.pushPullRatio * 10)}`;
-    const pullFocus = neglectedNames.length > 0 ? neglectedNames.join(' & ') : 'Lats, Rhomboids & Rear Delts';
+    const pullFocus = neglectedNames.length > 0 ? neglectedNames.join(' & ') : 'your lats, upper back and rear delts';
 
     const balanceVariants: CoachInsightData[] = [
       {
         category: 'volume_balance',
-        badge: `Push:Pull ${radar.pushPullRatio}x`,
+        badge: 'More pushing than pulling',
         badgeType: 'blue',
-        title: `Rebalance Your Frame With Pulling, ${firstName}`,
-        summary: `Pressing volume is outpacing pulling ${radar.pushPullRatio}:1 over the past 7 days. Prioritizing ${pullFocus} protects your shoulder capsules and thickens your upper back.`,
-        actionItem: `Open today's session with a heavy row or pulldown (${radar.suggestedFocusToday.title}).`,
+        title: `Time for more pulling, ${firstName}`,
+        summary: `In the last 7 days you pushed ${radar.pushPullRatio} times as much as you pulled. More work for ${pullFocus} protects your shoulders and builds your upper back.`,
+        actionItem: `Start today with a heavy row or pulldown (${radar.suggestedFocusToday.title}).`,
         statsPills: [
-          { label: 'Push : Pull', value: `${radar.pushPullRatio}:1` },
-          { label: 'Priority', value: neglectedNames[0] || 'Upper Back' },
-          { label: 'Last Lift', value: timeSinceString }
+          { label: 'Push to pull', value: `${radar.pushPullRatio}` },
+          { label: 'Train more', value: neglectedNames[0] || 'Upper Back' },
+          { label: 'Last workout', value: timeSinceString }
         ]
       },
       {
         category: 'volume_balance',
-        badge: 'Posture & Balance',
+        badge: 'Balance',
         badgeType: 'blue',
-        title: `Pulling Opportunity Ready`,
-        summary: `You've trained ${weeklyCount} times this week with a ${radar.pushPullRatio}x push skew. Adding 6–8 controlled pulling sets for ${pullFocus} today will bring your symmetry right back into the sweet spot.`,
-        actionItem: `Focus on ${radar.suggestedFocusToday.title} and squeeze scapular retraction on every row.`,
+        title: `A good day for pulling`,
+        summary: `You trained ${weeklyCount} times this week and pushed ${radar.pushPullRatio} times as much as you pulled. Add 6 to 8 pulling sets for ${pullFocus} today to even it out.`,
+        actionItem: `Do ${radar.suggestedFocusToday.title} and squeeze your shoulder blades together on every row.`,
         statsPills: [
-          { label: 'Ratio', value: `${radar.pushPullRatio}:1` },
-          { label: 'Target', value: 'Pull Volume' },
-          { label: 'Est. Time', value: `~${radar.suggestedFocusToday.estimatedDurationMinutes}m` }
+          { label: 'Push to pull', value: `${radar.pushPullRatio}` },
+          { label: 'Do more', value: 'Pulling' },
+          { label: 'Time', value: `About ${radar.suggestedFocusToday.estimatedDurationMinutes} min` }
         ]
       }
     ];
@@ -2080,7 +2080,7 @@ export function generateCoachInsight(
     for (const pr of personalRecords) {
       if (sortedWorkouts.some(w => (w.exercises || []).some(e => e.exerciseId === pr.exerciseId && w.musclesTrained?.some(m => targetMuscleSet.has(m))))) {
         if (pr.maxWeightKg > 0) {
-          suggestedProgressionCue = `Aim to challenge your ${pr.exerciseName} best (${pr.maxWeightKg} ${unit} × ${pr.maxReps}).`;
+          suggestedProgressionCue = `Try to beat your best on ${pr.exerciseName} (${pr.maxWeightKg} ${unit} × ${pr.maxReps}).`;
         }
         break;
       }
@@ -2089,47 +2089,47 @@ export function generateCoachInsight(
     const readinessVariants: CoachInsightData[] = [
       {
         category: 'readiness',
-        badge: isFrozen ? 'Freeze Active ❄️' : 'Prime Window ⚡',
+        badge: isFrozen ? 'Streak kept on your rest day' : 'Ready to train',
         badgeType: 'emerald',
         title: isFrozen
-          ? `Protect Your ${streakDays}d Streak: ${radar.suggestedFocusToday.title}`
-          : `Go Time: ${radar.suggestedFocusToday.title}`,
+          ? `Keep your ${streakDays}-day streak: ${radar.suggestedFocusToday.title}`
+          : `Today: ${radar.suggestedFocusToday.title}`,
         summary: isFrozen
-          ? `Your ${streakDays}-day streak is protected by a rest freeze after training ${timeSinceString}. ${primeMuscles} are 100% primed for today's ${goalName.toLowerCase()} work.`
-          : `${daysAgo === 1 ? 'One day off' : `${daysAgo} days since ${lastWorkout.name || 'your last lift'}`} leaves ${primeMuscles} completely fresh. You're at ${weeklyCount}/${weeklyTarget} sessions this week.`,
-        actionItem: suggestedProgressionCue || `Launch ${radar.suggestedFocusToday.title} (~${radar.suggestedFocusToday.estimatedDurationMinutes}m) to stay on track.`,
+          ? `You last trained ${timeSinceString}, and your ${streakDays}-day streak is safe through the rest day. 100% recovered: ${primeMuscles}.`
+          : `${daysAgo === 1 ? 'You have had one day off' : `It has been ${daysAgo} days since ${lastWorkout.name || 'your last workout'}`}. Fully recovered: ${primeMuscles}. You have done ${weeklyCount} of ${weeklyTarget} workouts this week.`,
+        actionItem: suggestedProgressionCue || `Do ${radar.suggestedFocusToday.title} (about ${radar.suggestedFocusToday.estimatedDurationMinutes} min) to stay on track.`,
         statsPills: [
-          { label: 'Fresh Target', value: recoveredNames[0] || radar.suggestedFocusToday.title.split(' ')[0] },
-          { label: 'Weekly Pace', value: `${weeklyCount}/${weeklyTarget}d` },
-          { label: 'Streak', value: isFrozen ? `${streakDays}d (Frozen)` : `${streakDays}d` }
+          { label: 'Recovered', value: recoveredNames[0] || radar.suggestedFocusToday.title.split(' ')[0] },
+          { label: 'This week', value: `${weeklyCount} of ${weeklyTarget}` },
+          { label: 'Streak', value: isFrozen ? `${streakDays} days (safe)` : `${streakDays} days` }
         ]
       },
       {
         category: 'readiness',
-        badge: sessionsRemaining === 0 ? 'Weekly Goal Hit' : `${sessionsRemaining} Left This Week`,
+        badge: sessionsRemaining === 0 ? 'Weekly goal reached' : `${sessionsRemaining} left this week`,
         badgeType: 'emerald',
-        title: `${primeMuscles.split(',')[0]} Are at Peak Readiness`,
+        title: `Fully recovered: ${primeMuscles.split(',')[0]}`,
         summary: sessionsRemaining === 0
-          ? `You've already hit all ${weeklyTarget} planned sessions this week, ${firstName}! With ${timeSinceString} since your last workout, any work on ${primeMuscles} is pure bonus progress.`
-          : `Only ${sessionsRemaining} more ${sessionsRemaining === 1 ? 'session' : 'sessions'} needed to hit your ${weeklyTarget}-day target. ${primeMuscles} have recovered fully since ${lastWorkout.name || 'your last workout'}.`,
-        actionItem: `Target ${radar.suggestedFocusToday.title} (~${radar.suggestedFocusToday.estimatedDurationMinutes}m)—focus on adding +1 rep to your top working sets.`,
+          ? `You have done all ${weeklyTarget} planned workouts this week, ${firstName}! Your last one was ${timeSinceString}. Anything more for ${primeMuscles} is a bonus.`
+          : `${sessionsRemaining} more ${sessionsRemaining === 1 ? 'workout' : 'workouts'} to reach your goal of ${weeklyTarget} this week. Fully recovered since ${lastWorkout.name || 'your last workout'}: ${primeMuscles}.`,
+        actionItem: `Do ${radar.suggestedFocusToday.title} (about ${radar.suggestedFocusToday.estimatedDurationMinutes} min) and try for one more rep on your heaviest sets.`,
         statsPills: [
-          { label: 'Last Trained', value: timeSinceString },
-          { label: 'Goal Focus', value: goalName },
-          { label: 'Readiness', value: 'Peak' }
+          { label: 'Last trained', value: timeSinceString },
+          { label: 'Goal', value: goalName },
+          { label: 'Recovery', value: 'Full' }
         ]
       },
       {
         category: 'readiness',
-        badge: 'Supercompensation',
+        badge: 'Rested and ready',
         badgeType: 'emerald',
-        title: `Fresh Muscle Window Open for ${firstName}`,
-        summary: `After ${lastVolKg.toLocaleString()} ${unit} ${timeSinceString}, fatigue has cleared from ${primeMuscles}${neglectedNames.length > 0 ? ` and ${neglectedNames[0]} could use direct stimulus` : ''}.`,
-        actionItem: suggestedProgressionCue || `Hit ${radar.suggestedFocusToday.title} today while neural drive is high.`,
+        title: `A good day to train, ${firstName}`,
+        summary: `You lifted ${lastVolKg.toLocaleString()} ${unit} ${timeSinceString}. Recovered since then: ${primeMuscles}.${neglectedNames.length > 0 ? ` Due for some training: ${neglectedNames[0]}.` : ''}`,
+        actionItem: suggestedProgressionCue || `Do ${radar.suggestedFocusToday.title} today while you are fresh.`,
         statsPills: [
-          { label: 'Rested', value: `${daysAgo}d` },
+          { label: 'Rested', value: `${daysAgo} ${daysAgo === 1 ? 'day' : 'days'}` },
           { label: 'Suggested', value: radar.suggestedFocusToday.title.split(' ')[0] },
-          { label: 'Duration', value: `~${radar.suggestedFocusToday.estimatedDurationMinutes}m` }
+          { label: 'Time', value: `About ${radar.suggestedFocusToday.estimatedDurationMinutes} min` }
         ]
       }
     ];
@@ -2144,27 +2144,27 @@ export function generateCoachInsight(
     ? [
         {
           category: 'momentum',
-          badge: `${daysAgo}d Reset`,
+          badge: `${daysAgo} days off`,
           badgeType: 'purple',
-          title: `Clean Slate Return, ${firstName}`,
-          summary: `It's been ${daysAgo} days since ${lastWorkout.name || 'your last session'}. Your joints and nervous system are completely de-fatigued—start back cleanly without rushing to max failure on day one.`,
-          actionItem: `Run ${radar.suggestedFocusToday.title} at RPE 7–8 (2–3 reps in reserve) to rebuild groove without crippling soreness.`,
+          title: `Welcome back, ${firstName}`,
+          summary: `It has been ${daysAgo} days since ${lastWorkout.name || 'your last workout'}. You are fully rested. Ease back in, and don't push to your limit on the first day.`,
+          actionItem: `Do ${radar.suggestedFocusToday.title} and stop each set with 2 to 3 reps left, so you don't get too sore.`,
           statsPills: [
-            { label: 'Days Off', value: `${daysAgo} days` },
-            { label: 'Intensity Cue', value: 'RPE 7–8' },
-            { label: 'Re-Entry', value: radar.suggestedFocusToday.title.split(' ')[0] }
+            { label: 'Days off', value: `${daysAgo} days` },
+            { label: 'Each set', value: 'Stop 2 to 3 reps early' },
+            { label: 'Start with', value: radar.suggestedFocusToday.title.split(' ')[0] }
           ]
         },
         {
           category: 'momentum',
-          badge: 'Fresh Start',
+          badge: 'Fresh start',
           badgeType: 'purple',
-          title: `Zero Fatigue, Full Tank Ready`,
-          summary: `After ${daysAgo} days away, systemic fatigue is at zero. One focused ${lastDurationMin > 0 ? `${Math.min(45, lastDurationMin)}-minute` : '40-minute'} ${goalName.toLowerCase()} session today will restart your momentum immediately.`,
-          actionItem: `Keep it simple: 3–4 crisp movements in ${radar.suggestedFocusToday.title} and leave the gym feeling energized.`,
+          title: `Fully rested and ready`,
+          summary: `After ${daysAgo} days away you are fully rested. One ${lastDurationMin > 0 ? `${Math.min(45, lastDurationMin)}-minute` : '40-minute'} workout today gets you going again.`,
+          actionItem: `Keep it simple: 3 to 4 exercises from ${radar.suggestedFocusToday.title}, and stop while you still feel good.`,
           statsPills: [
             { label: 'Break', value: `${daysAgo} days` },
-            { label: 'Freshness', value: '100%' },
+            { label: 'Recovery', value: '100%' },
             { label: 'Level', value: experience.charAt(0).toUpperCase() + experience.slice(1) }
           ]
         }
@@ -2172,28 +2172,28 @@ export function generateCoachInsight(
     : [
         {
           category: 'momentum',
-          badge: `${daysAgo}d Super-Rested`,
+          badge: `${daysAgo} days off`,
           badgeType: 'purple',
-          title: `Fully Charged After ${daysAgo} Days Off`,
-          summary: `Your body has completely cleared residual fatigue from ${lastWorkout.name || 'your last session'} (${lastVolKg.toLocaleString()} ${unit}). ${recoveredNames.length > 0 ? `${recoveredNames.slice(0, 2).join(' & ')} are primed for top-end output.` : 'You are ready for a strong comeback.'}`,
-          actionItem: `Channel this freshness into ${radar.suggestedFocusToday.title} (~${radar.suggestedFocusToday.estimatedDurationMinutes}m)—prime day to chase a PR.`,
+          title: `Fully rested after ${daysAgo} days off`,
+          summary: `You have fully recovered from ${lastWorkout.name || 'your last workout'} (${lastVolKg.toLocaleString()} ${unit}). ${recoveredNames.length > 0 ? `Ready for heavy sets: ${recoveredNames.slice(0, 2).join(' & ')}.` : 'You are ready for a strong workout.'}`,
+          actionItem: `Do ${radar.suggestedFocusToday.title} (about ${radar.suggestedFocusToday.estimatedDurationMinutes} min). It is a good day to try for a record.`,
           statsPills: [
-            { label: 'Rest Period', value: `${daysAgo} days` },
-            { label: 'Freshness', value: '100% Fresh' },
-            { label: 'Target', value: radar.suggestedFocusToday.title.split(' ')[0] }
+            { label: 'Rested', value: `${daysAgo} days` },
+            { label: 'Recovery', value: '100%' },
+            { label: 'Next', value: radar.suggestedFocusToday.title.split(' ')[0] }
           ]
         },
         {
           category: 'momentum',
-          badge: 'Momentum Reboot',
+          badge: 'Rested and ready',
           badgeType: 'purple',
-          title: `Day ${daysAgo}: High Strength Potential Today`,
-          summary: `Four to six days of rest often unlocks peak force output, ${firstName}. With ${sortedWorkouts.length} workouts under your belt, your coordination stays intact while soreness is gone.`,
-          actionItem: `Warm up thoroughly and tackle ${radar.suggestedFocusToday.title} with crisp, explosive concentric reps.`,
+          title: `${daysAgo} days off: you may be extra strong today`,
+          summary: `Many people are at their strongest after four to six days of rest, ${firstName}. With ${sortedWorkouts.length} workouts logged, you won't have lost your form, and the soreness is gone.`,
+          actionItem: `Warm up well, then do ${radar.suggestedFocusToday.title} and lift each rep fast with good form.`,
           statsPills: [
-            { label: 'Rest Window', value: `${daysAgo} days` },
+            { label: 'Rested', value: `${daysAgo} days` },
             { label: 'Goal', value: goalName },
-            { label: 'Target', value: radar.suggestedFocusToday.title.split(' ')[0] }
+            { label: 'Next', value: radar.suggestedFocusToday.title.split(' ')[0] }
           ]
         }
       ];

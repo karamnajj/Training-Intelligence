@@ -4,27 +4,14 @@ import {
   MuscleExposureData,
   AIWorkoutPlan,
   AIMessage,
-  Workout,
   MuscleId,
   UserProfile
 } from '../../types';
 import { api } from '../../lib/api';
-import { MUSCLE_CATALOG, FRESHNESS_COLORS, formatTimeSinceTraining, calculateAthleteAge } from '../../lib/muscleMath';
-import {
-  Sparkles,
-  Send,
-  Play,
-  BookmarkPlus,
-  Zap,
-  Activity,
-  Bot,
-  User,
-  ShieldCheck,
-  RotateCcw,
-  Clock,
-  Dumbbell,
-  ChevronDown
-} from 'lucide-react';
+import { formatTimeSinceTraining, getMuscleBroName } from '../../lib/muscleMath';
+import { ArrowDown, ArrowUp, Bookmark, Loader2, Play, RotateCcw } from 'lucide-react';
+import { repRange } from '../ui/format';
+import { btn, card, chip, field, label, muted, pageTitle, sectionTitle, segment, segments, selectField } from '../ui/styles';
 
 interface AITrainerProps {
   radar: TrainingRadar;
@@ -32,6 +19,8 @@ interface AITrainerProps {
   userProfile?: UserProfile;
   onStartGeneratedWorkout: (plan: AIWorkoutPlan) => void;
   onSaveTemplate: (plan: AIWorkoutPlan) => void;
+  /** Phones show the chat or the planner, one at a time */
+  onViewChange?: (view: 'chat' | 'tools') => void;
 }
 
 // Clean and reliable message formatter that completely strips asterisks and formats clean text
@@ -46,7 +35,7 @@ const CoachMessageContent: React.FC<{ content: string }> = ({ content }) => {
   const rawLines = sanitized.split('\n');
 
   return (
-    <div className="space-y-1.5 text-xs sm:text-sm leading-relaxed text-slate-800 dark:text-slate-200">
+    <div className="space-y-1.5 text-sm leading-relaxed max-w-prose">
       {rawLines.map((line, idx) => {
         const trimmed = line.trim();
         if (!trimmed) {
@@ -58,7 +47,7 @@ const CoachMessageContent: React.FC<{ content: string }> = ({ content }) => {
           const itemText = trimmed.replace(/^[•\-]\s*/, '');
           return (
             <div key={idx} className="flex items-start gap-2 pl-1 my-0.5">
-              <span className="text-blue-500 font-bold shrink-0 mt-0.5 leading-none">•</span>
+              <span className="w-1 h-1 mt-2 rounded-full bg-current shrink-0" aria-hidden="true" />
               <div className="flex-1">{itemText}</div>
             </div>
           );
@@ -74,22 +63,69 @@ const CoachMessageContent: React.FC<{ content: string }> = ({ content }) => {
   );
 };
 
+/** A generated workout: what is in it, start it or keep it as a routine */
+const PlanCard: React.FC<{
+  plan: AIWorkoutPlan;
+  onStart: () => void;
+  onSave: () => void;
+  onClear?: () => void;
+  startId?: string;
+}> = ({ plan, onStart, onSave, onClear, startId }) => (
+  <section className="rounded-xl border border-slate-300 dark:border-slate-700 p-4" aria-label={plan.name}>
+    <div className="flex items-start justify-between gap-2">
+      <h3 className={sectionTitle}>{plan.name}</h3>
+      {onClear && (
+        <button type="button" onClick={onClear} className={`${btn.quiet} -mt-2 -mr-2`}>
+          Clear
+        </button>
+      )}
+    </div>
+    <p className={`text-sm ${muted}`}>
+      About {plan.durationMinutes} min.{plan.warmupTip ? ` Warm-up: ${plan.warmupTip}` : ''}
+    </p>
+    <ol className="mt-3 divide-y divide-slate-200 dark:divide-slate-800 border-y border-slate-200 dark:border-slate-800">
+      {plan.exercises.map((ex, i) => (
+        <li key={i} className="py-2 flex items-baseline justify-between gap-3 text-sm">
+          <span className="min-w-0">
+            <span className="font-medium">{ex.exerciseName}</span>
+            <span className={`block text-xs tabular-nums ${muted}`}>
+              {ex.sets} sets of {repRange(ex.repMin, ex.repMax)}, rest {ex.restSeconds}s
+            </span>
+          </span>
+          {Boolean(ex.suggestedWeightKg && ex.suggestedWeightKg > 0) && (
+            <span className="shrink-0 font-medium tabular-nums">{ex.suggestedWeightKg} kg</span>
+          )}
+        </li>
+      ))}
+    </ol>
+    <div className="mt-3 flex gap-2">
+      <button id={startId} type="button" onClick={onStart} className={`${btn.primary} flex-1`}>
+        <Play className="w-4 h-4 fill-current" /> Start workout
+      </button>
+      <button type="button" onClick={onSave} className={btn.secondary} title="Save it to your routines">
+        <Bookmark className="w-4 h-4" /> Save
+      </button>
+    </div>
+  </section>
+);
+
 export const AITrainer: React.FC<AITrainerProps> = ({
   radar,
   musclesData,
   userProfile,
   onStartGeneratedWorkout,
-  onSaveTemplate
+  onSaveTemplate,
+  onViewChange
 }) => {
   const getDefaultWelcome = useCallback((): AIMessage => {
-    const athleteName = userProfile?.name?.trim() || 'Athlete';
-    const readyMuscles = radar.recoveredMuscles.slice(0, 3).map(m => m.name).join(', ') || 'upper body';
+    const firstName = userProfile?.name?.trim().split(/\s+/)[0];
+    const readyMuscles = radar.recoveredMuscles.slice(0, 3).map(m => getMuscleBroName(m.name).toLowerCase()).join(', ') || 'upper body';
 
     return {
       id: 'msg_welcome',
       sender: 'assistant',
       timestamp: new Date().toISOString(),
-      text: `Hey ${athleteName}. Ready for today?\n\nYour ${readyMuscles} are recovered and good to go. The data suggests ${radar.suggestedFocusToday.title} today.\n\nLet me know how you're feeling or what you want to hit, and we can get right into it.`,
+      text: `Hi${firstName ? ` ${firstName}` : ''}, ready to train?\n\nRecovered today: ${readyMuscles}. A good fit is ${radar.suggestedFocusToday.title}.\n\nTell me how you feel or what you want to train.`,
       suggestedActions: [
         'What should I train today?',
         'How was my last workout?',
@@ -105,7 +141,6 @@ export const AITrainer: React.FC<AITrainerProps> = ({
 
   // Auto-scroll and user scroll tracking refs & state
   const messagesContainerRef = useRef<HTMLDivElement>(null);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
   const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
 
@@ -116,9 +151,6 @@ export const AITrainer: React.FC<AITrainerProps> = ({
           top: messagesContainerRef.current.scrollHeight,
           behavior
         });
-      }
-      if (messagesEndRef.current) {
-        messagesEndRef.current.scrollIntoView({ behavior, block: 'end' });
       }
     };
     doScroll();
@@ -177,13 +209,17 @@ export const AITrainer: React.FC<AITrainerProps> = ({
   const [activePlanPreview, setActivePlanPreview] = useState<AIWorkoutPlan | null>(null);
   const [mobileSubTab, setMobileSubTab] = useState<'chat' | 'tools'>('chat');
 
+  useEffect(() => onViewChange?.(mobileSubTab), [mobileSubTab]);
+
+  const [generateFailed, setGenerateFailed] = useState(false);
+
   const FOCUS_PRESETS = [
-    'Push (Chest & Triceps)',
-    'Pull (Back & Biceps)',
-    'Legs & Calves',
-    'Upper Body Hypertrophy',
-    'Shoulders & Arms',
-    'Full Body Functional'
+    { name: 'Push', focus: 'Push (Chest & Triceps)' },
+    { name: 'Pull', focus: 'Pull (Back & Biceps)' },
+    { name: 'Legs', focus: 'Legs & Calves' },
+    { name: 'Upper body', focus: 'Upper Body Hypertrophy' },
+    { name: 'Shoulders', focus: 'Shoulders & Arms' },
+    { name: 'Full body', focus: 'Full Body Functional' }
   ];
 
   const handleClearChat = async () => {
@@ -256,7 +292,7 @@ export const AITrainer: React.FC<AITrainerProps> = ({
         id: `msg_err_${Date.now()}`,
         sender: 'assistant',
         timestamp: new Date().toISOString(),
-        text: `Had a quick network issue, but looking at your data: ${radar.suggestedFocusToday.title} is ready to train today. Let me know what you want to hit.`
+        text: `I couldn't reach the coach just now, so please try again in a moment. From your workouts, ${radar.suggestedFocusToday.title} is a good choice today.`
       };
       appendMessage(errorMsg);
     } finally {
@@ -266,6 +302,7 @@ export const AITrainer: React.FC<AITrainerProps> = ({
 
   const handleGenerateWorkoutDirectly = async () => {
     setIsGeneratingWorkout(true);
+    setGenerateFailed(false);
     try {
       const plan = await api.generateAIWorkout({
         focus: customFocus,
@@ -284,211 +321,107 @@ export const AITrainer: React.FC<AITrainerProps> = ({
       appendMessage(aiMsg);
     } catch (err) {
       console.error(err);
+      setGenerateFailed(true);
     } finally {
       setIsGeneratingWorkout(false);
     }
   };
 
+  // Only the latest suggestions: older ones are about something already answered
+  const lastWithActions = messages.reduce((last, m, i) => (m.sender === 'assistant' && m.suggestedActions ? i : last), -1);
+
+  const recoveryLists = [
+    {
+      title: 'Ready to train',
+      dot: 'bg-emerald-500',
+      muscles: radar.recoveredMuscles.slice(0, 4),
+      empty: 'Nothing is fully recovered yet.'
+    },
+    {
+      title: 'Let these rest',
+      dot: 'bg-rose-500',
+      muscles: radar.highExposureMuscles,
+      empty: 'No muscle needs rest right now.'
+    }
+  ];
+
   return (
-    <div className="space-y-6 animate-in fade-in duration-300">
-      {/* Top Banner */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div>
+      <div className="flex items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
-            <Bot className="w-7 h-7 text-blue-600 dark:text-blue-400" />
-            AI Training Intelligence Coach
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-1">
-            Context-aware fitness intelligence grounded in your volume, recovery decay, and PR metrics.
-          </p>
+          <h1 className={pageTitle}>Coach</h1>
+          <p className={`text-sm max-[359px]:hidden ${muted}`}>AI advice based on your workouts</p>
         </div>
-      </div>
-
-      {/* Mobile Sub-Navigation Bar (Mobile Only) */}
-      <div className="flex lg:hidden items-center bg-slate-100 dark:bg-slate-800/90 p-1 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs font-bold">
-        <button
-          onClick={() => setMobileSubTab('chat')}
-          className={`flex-1 py-2 rounded-xl flex items-center justify-center gap-1.5 transition-all ${
-            mobileSubTab === 'chat'
-              ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-blue-400 shadow-xs'
-              : 'text-slate-600 dark:text-slate-400'
-          }`}
-        >
-          <Bot className="w-4 h-4" />
-          <span>Coach Chat</span>
-        </button>
-        <button
-          onClick={() => setMobileSubTab('tools')}
-          className={`flex-1 py-2 rounded-xl flex items-center justify-center gap-1.5 transition-all ${
-            mobileSubTab === 'tools'
-              ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-blue-400 shadow-xs'
-              : 'text-slate-600 dark:text-slate-400'
-          }`}
-        >
-          <Dumbbell className="w-4 h-4" />
-          <span>Routine Generator & Recovery</span>
+        <button type="button" onClick={handleClearChat} className={btn.quiet} title="Clear this conversation and start again">
+          <RotateCcw className="w-4 h-4" />
+          New chat
         </button>
       </div>
 
-      {/* Main Grid: Left Chat Arena & Right Live State Context Widget */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Left 2 Cols: Chat & Workout Previews */}
-        <div className={`lg:col-span-2 relative flex-col h-[540px] sm:h-[640px] lg:h-[720px] bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden ${
-          mobileSubTab === 'tools' ? 'hidden lg:flex' : 'flex'
-        }`}>
-          {/* Chat Session Status Bar & Reset Action */}
-          <div className="px-4 sm:px-6 py-2.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/70 dark:bg-slate-900/70 backdrop-blur-xs">
-            <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-              <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Grounded Intelligence Session
-              </span>
-              <span className="hidden sm:inline text-[10px] text-slate-400 dark:text-slate-500">
-                • Persisted
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={handleClearChat}
-              className="text-[11px] font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 flex items-center gap-1 px-2.5 py-1 rounded-lg hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-              title="Reset to fresh conversation"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span>New Chat</span>
-            </button>
-          </div>
+      <div className={`${segments} mt-3 w-full lg:hidden`} role="group" aria-label="Coach view">
+        <button onClick={() => setMobileSubTab('chat')} aria-pressed={mobileSubTab === 'chat'} className={`${segment(mobileSubTab === 'chat')} flex-1`}>
+          Chat
+        </button>
+        <button onClick={() => setMobileSubTab('tools')} aria-pressed={mobileSubTab === 'tools'} className={`${segment(mobileSubTab === 'tools')} flex-1`}>
+          Plan a workout
+        </button>
+      </div>
 
-          {/* Chat Messages Log */}
-          <div
-            ref={messagesContainerRef}
-            onScroll={handleScroll}
-            className="flex-1 p-4 sm:p-6 overflow-y-auto space-y-4 scroll-smooth"
-          >
-            {messages.map(msg => {
+      <div className="mt-3 lg:mt-5 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_22rem] gap-6 items-start">
+        {/* Fills the screen down to the tab bar, so the message box is always in view */}
+        <div
+          className={`${card} relative flex-col min-h-80 h-[calc(100dvh-17rem)] md:h-[calc(100dvh-20rem)] lg:h-[calc(100dvh-16.5rem)] overflow-hidden ${
+            mobileSubTab === 'tools' ? 'hidden lg:flex' : 'flex'
+          }`}
+        >
+          {/* The space at the end on phones is for the floating Workout button */}
+          <div ref={messagesContainerRef} onScroll={handleScroll} className="flex-1 px-4 sm:px-6 pt-4 pb-20 md:pb-6 overflow-y-auto overscroll-contain space-y-5" aria-live="polite">
+            {messages.map((msg, index) => {
               const isAssistant = msg.sender === 'assistant';
-              return (
-                <div
-                  key={msg.id}
-                  className={`flex gap-3 ${isAssistant ? 'items-start' : 'items-start flex-row-reverse'}`}
-                >
-                  {/* Avatar */}
-                  <div
-                    className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 text-xs font-bold ${
-                      isAssistant
-                        ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20'
-                        : 'bg-slate-800 text-white'
-                    }`}
-                  >
-                    {isAssistant ? <Bot className="w-4 h-4" /> : <User className="w-4 h-4" />}
-                  </div>
-
-                  {/* Message Bubble */}
-                  <div className="max-w-[85%] space-y-3">
-                    <div
-                      className={`p-4 rounded-2xl text-xs sm:text-sm leading-relaxed ${
-                        isAssistant
-                          ? 'bg-slate-50 dark:bg-slate-800/80 text-slate-800 dark:text-slate-200 border border-slate-100 dark:border-slate-800'
-                          : 'bg-blue-600 text-white font-medium rounded-tr-xs'
-                      }`}
-                    >
-                      {isAssistant ? (
-                        <CoachMessageContent content={msg.text} />
-                      ) : (
-                        <div className="whitespace-pre-wrap">{msg.text}</div>
-                      )}
+              return isAssistant ? (
+                <div key={msg.id} className="space-y-3">
+                  <CoachMessageContent content={msg.text} />
+                  {msg.recommendedWorkout && (
+                    <div className="max-w-md">
+                      <PlanCard
+                        plan={msg.recommendedWorkout}
+                        startId="start-ai-workout-from-chat-btn"
+                        onStart={() => onStartGeneratedWorkout(msg.recommendedWorkout!)}
+                        onSave={() => onSaveTemplate(msg.recommendedWorkout!)}
+                      />
                     </div>
-
-                    {/* AI Structured Workout Preview if attached to message */}
-                    {msg.recommendedWorkout && (
-                      <div className="p-4 rounded-2xl bg-slate-900 text-white border border-blue-800/40 shadow-xl space-y-4 animate-in zoom-in-95 duration-200">
-                        <div className="flex items-start justify-between">
-                          <div>
-                            <span className="text-[11px] font-bold text-blue-400 uppercase tracking-wider block">
-                              AI Synthesized Session
-                            </span>
-                            <h4 className="text-base font-bold text-white mt-0.5">
-                              {msg.recommendedWorkout.name}
-                            </h4>
-                            <span className="text-xs text-slate-400">
-                              Duration: ~{msg.recommendedWorkout.durationMinutes} mins • Warmup: {msg.recommendedWorkout.warmupTip}
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* Exercises Breakdown */}
-                        <div className="space-y-2">
-                          {msg.recommendedWorkout.exercises.map((ex, i) => (
-                            <div
-                              key={i}
-                              className="p-2.5 rounded-xl bg-slate-800/70 border border-slate-700/60 flex items-center justify-between text-xs"
-                            >
-                              <div>
-                                <span className="font-bold text-white block">
-                                  {i + 1}. {ex.exerciseName}
-                                </span>
-                                <span className="text-[11px] text-slate-400">
-                                  {ex.sets} sets × {ex.repMin}-{ex.repMax} reps (Rest {ex.restSeconds}s)
-                                </span>
-                              </div>
-                              {Boolean(ex.suggestedWeightKg && ex.suggestedWeightKg > 0) && (
-                                <span className="font-mono font-bold text-blue-400 bg-blue-950/60 px-2 py-1 rounded-md">
-                                  {ex.suggestedWeightKg} kg
-                                </span>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-
-                        {/* Action Buttons */}
-                        <div className="flex items-center gap-2 pt-2 border-t border-slate-800">
-                          <button
-                            id="start-ai-workout-from-chat-btn"
-                            onClick={() => onStartGeneratedWorkout(msg.recommendedWorkout!)}
-                            className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md shadow-emerald-950 transition-all"
-                          >
-                            <Play className="w-3.5 h-3.5 fill-current" /> Start This Workout
-                          </button>
-
-                          <button
-                            onClick={() => onSaveTemplate(msg.recommendedWorkout!)}
-                            className="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold flex items-center gap-1 transition-colors"
-                            title="Save to My Templates"
-                          >
-                            <BookmarkPlus className="w-4 h-4" /> Save
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Suggested Prompt Action Chips */}
-                    {isAssistant && msg.suggestedActions && (
-                      <div className="flex flex-wrap gap-1.5 pt-1">
-                        {msg.suggestedActions.map((action, aIdx) => (
-                          <button
-                            key={aIdx}
-                            onClick={() => handleSendMessage(action)}
-                            className="px-3 py-1 rounded-full text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-blue-950/40 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-blue-300 transition-all"
-                          >
-                            {action}
-                          </button>
-                        ))}
-                      </div>
-                    )}
+                  )}
+                  {index === lastWithActions && !isLoading && (
+                    <div className="flex flex-wrap gap-2">
+                      {msg.suggestedActions!.map((action, aIdx) => (
+                        <button
+                          key={aIdx}
+                          onClick={() => handleSendMessage(action)}
+                          className="min-h-10 px-3.5 py-2 rounded-2xl border border-slate-300 dark:border-slate-700 text-sm font-medium text-left hover:bg-slate-100 dark:hover:bg-slate-800 active:bg-slate-200 dark:active:bg-slate-700 transition-colors duration-150 cursor-pointer"
+                        >
+                          {action}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div key={msg.id} className="flex justify-end">
+                  <div className="max-w-[85%] px-4 py-2.5 rounded-2xl rounded-br-md bg-blue-600 text-white text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">
+                    {msg.text}
                   </div>
                 </div>
               );
             })}
 
             {isLoading && (
-              <div className="flex items-center gap-2 text-xs text-slate-400 py-2">
-                <Sparkles className="w-4 h-4 text-blue-500 animate-spin" />
-                <span>AI Coach is analyzing recovery models & calculating workouts...</span>
-              </div>
+              <p className={`flex items-center gap-2 text-sm ${muted}`}>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Looking at your workouts…
+              </p>
             )}
-            <div ref={messagesEndRef} className="h-px w-full" />
           </div>
 
-          {/* Floating Jump to Latest Button (Shows when user scrolls up) */}
           {showScrollBottomBtn && (
             <button
               type="button"
@@ -497,248 +430,129 @@ export const AITrainer: React.FC<AITrainerProps> = ({
                 setShowScrollBottomBtn(false);
                 scrollToBottom('smooth');
               }}
-              className="absolute bottom-20 right-6 sm:right-8 z-20 px-3.5 py-2 rounded-full bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-lg shadow-blue-600/30 flex items-center gap-1.5 transition-all duration-200 cursor-pointer animate-in fade-in slide-in-from-bottom-2 active:scale-95"
-              title="Scroll down to latest messages"
+              className="absolute bottom-[5.25rem] left-4 z-20 w-11 h-11 rounded-full flex items-center justify-center bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 shadow-lg shadow-slate-950/20 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors duration-150 cursor-pointer"
+              title="Latest messages"
+              aria-label="Latest messages"
             >
-              <ChevronDown className="w-4 h-4" />
-              <span>Latest messages</span>
+              <ArrowDown className="w-5 h-5" />
             </button>
           )}
 
-          {/* Chat Input Bar */}
-          <div className="p-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/30">
-            <form
-              onSubmit={e => {
-                e.preventDefault();
-                handleSendMessage();
-              }}
-              className="flex items-center gap-2"
-            >
-              <input
-                type="text"
-                value={inputMessage}
-                onChange={e => setInputMessage(e.target.value)}
-                placeholder="Ask about recovery, bench progress, or request a specific workout..."
-                className="flex-1 px-4 py-3 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-xs sm:text-sm focus:outline-hidden focus:ring-2 focus:ring-blue-500"
-                disabled={isLoading}
-              />
-              <button
-                type="submit"
-                disabled={isLoading || !inputMessage.trim()}
-                className="p-3 rounded-2xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white transition-all shrink-0"
-              >
-                <Send className="w-4 h-4" />
-              </button>
-            </form>
-          </div>
+          <form
+            onSubmit={e => {
+              e.preventDefault();
+              handleSendMessage();
+            }}
+            className="p-3 flex items-center gap-2 border-t border-slate-200 dark:border-slate-800"
+          >
+            <input
+              type="text"
+              value={inputMessage}
+              onChange={e => setInputMessage(e.target.value)}
+              placeholder="Ask about your training"
+              aria-label="Message to the coach"
+              className={field}
+              disabled={isLoading}
+            />
+            <button type="submit" disabled={isLoading || !inputMessage.trim()} className={`${btn.primary} w-11 px-0! shrink-0`} aria-label="Send">
+              <ArrowUp className="w-5 h-5" />
+            </button>
+          </form>
         </div>
 
-        {/* Right 1 Col: Live Contextual Status & Workout Generator Controls */}
         <div className={`space-y-6 ${mobileSubTab === 'chat' ? 'hidden lg:block' : 'block'}`}>
-          {/* Quick Workout Generator Box */}
-          <div className="p-5 rounded-3xl bg-linear-to-b from-blue-950 to-slate-900 text-white border border-blue-800/40 shadow-xl space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Sparkles className="w-5 h-5 text-blue-400" />
-                <h3 className="text-sm font-bold text-white">
-                  Workout Generator
-                </h3>
-              </div>
-              <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-300 border border-blue-400/30">
-                AI Powered
-              </span>
-            </div>
+          <section className={`${card} p-4 sm:p-5`} aria-labelledby="plan-workout-title">
+            <h2 id="plan-workout-title" className={sectionTitle}>Plan a workout</h2>
 
-            {/* Focus presets */}
-            <div className="space-y-1.5">
-              <label className="block text-slate-300 font-semibold text-[11px] uppercase tracking-wider">
-                Quick Presets
-              </label>
-              <div className="flex flex-wrap gap-1.5">
-                {FOCUS_PRESETS.map(preset => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setCustomFocus(preset)}
-                    className={`text-[11px] px-2.5 py-1 rounded-lg font-medium transition-all ${
-                      customFocus === preset
-                        ? 'bg-blue-500 text-slate-950 font-bold shadow-xs'
-                        : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700/80'
-                    }`}
-                  >
-                    {preset.split(' ')[0]}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="block text-slate-300 font-medium mb-1">Target Muscle Focus</label>
-                <input
-                  type="text"
-                  value={customFocus}
-                  onChange={e => setCustomFocus(e.target.value)}
-                  placeholder="e.g. Chest & Triceps, Back & Biceps"
-                  className="w-full p-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white font-semibold text-xs focus:ring-2 focus:ring-blue-500 placeholder:text-slate-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-slate-300 font-medium mb-1">Equipment</label>
-                <select
-                  value={customEquipment}
-                  onChange={e => setCustomEquipment(e.target.value)}
-                  className="w-full p-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white font-semibold text-xs focus:ring-2 focus:ring-blue-500"
-                >
-                  <option value="Standard Gym">Full Commercial Gym (Barbells, Cables, Dumbbells)</option>
-                  <option value="Dumbbells Only">Dumbbells & Bench Only</option>
-                  <option value="Home & Bodyweight">Home Bodyweight & Bands</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-slate-300 font-medium mb-1 flex justify-between">
-                  <span>Session Duration</span>
-                  <span className="font-bold text-blue-400">{customDuration} mins</span>
-                </label>
-                <input
-                  type="range"
-                  min="30"
-                  max="90"
-                  step="5"
-                  value={customDuration}
-                  onChange={e => setCustomDuration(parseInt(e.target.value))}
-                  className="w-full accent-blue-500 cursor-pointer"
-                />
-              </div>
-
-              <button
-                onClick={handleGenerateWorkoutDirectly}
-                disabled={isGeneratingWorkout}
-                className="w-full py-3 rounded-xl bg-blue-500 hover:bg-blue-400 text-slate-950 font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md transition-all active:scale-[0.98] disabled:opacity-50"
-              >
-                {isGeneratingWorkout ? (
-                  <>
-                    <Sparkles className="w-4 h-4 animate-spin" />
-                    Synthesizing Routine...
-                  </>
-                ) : (
-                  <>
-                    <Dumbbell className="w-4 h-4" />
-                    Synthesize Workout Plan
-                  </>
-                )}
-              </button>
-            </div>
-
-            {/* Inline Generated Workout Preview Card */}
-            {activePlanPreview && (
-              <div className="mt-4 p-4 rounded-2xl bg-slate-900/90 border border-blue-500/40 space-y-3 animate-in fade-in zoom-in-95 duration-200">
-                <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-                  <div>
-                    <h4 className="text-xs font-bold text-white">{activePlanPreview.name}</h4>
-                    <span className="text-[10px] text-blue-300 font-medium">
-                      {activePlanPreview.durationMinutes} mins • {activePlanPreview.exercises.length} movements
-                    </span>
-                  </div>
-                  <button
-                    onClick={() => setActivePlanPreview(null)}
-                    className="text-[10px] text-slate-400 hover:text-white px-2 py-0.5 rounded-sm hover:bg-slate-800"
-                  >
-                    Clear
-                  </button>
-                </div>
-
-                <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1 text-[11px]">
-                  {activePlanPreview.exercises.map((ex, idx) => (
-                    <div
-                      key={idx}
-                      className="flex items-center justify-between p-1.5 rounded-lg bg-slate-800/60 border border-slate-700/50"
-                    >
-                      <div className="truncate pr-2">
-                        <p className="font-semibold text-white truncate">{ex.exerciseName}</p>
-                        <p className="text-[10px] text-slate-400">{ex.sets} sets × {ex.repMin}-{ex.repMax} reps</p>
-                      </div>
-                      {ex.suggestedWeightKg ? (
-                        <span className="font-mono text-[10px] font-bold text-blue-300 shrink-0">
-                          {ex.suggestedWeightKg}kg
-                        </span>
-                      ) : null}
-                    </div>
-                  ))}
-                </div>
-
-                <button
-                  onClick={() => onStartGeneratedWorkout(activePlanPreview)}
-                  className="w-full py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-md transition-all active:scale-[0.98]"
-                >
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  Launch This Session
+            <label htmlFor="plan-focus" className={`${label} mt-3`}>What to train</label>
+            <input
+              id="plan-focus"
+              type="text"
+              value={customFocus}
+              onChange={e => setCustomFocus(e.target.value)}
+              placeholder="For example, chest and triceps"
+              className={field}
+            />
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {FOCUS_PRESETS.map(({ name, focus }) => (
+                <button key={focus} type="button" aria-pressed={customFocus === focus} onClick={() => setCustomFocus(focus)} className={chip(customFocus === focus)}>
+                  {name}
                 </button>
+              ))}
+            </div>
+
+            <label htmlFor="plan-equipment" className={`${label} mt-4`}>Equipment</label>
+            <select id="plan-equipment" value={customEquipment} onChange={e => setCustomEquipment(e.target.value)} className={selectField}>
+              <option value="Standard Gym">Full gym</option>
+              <option value="Dumbbells Only">Dumbbells and a bench</option>
+              <option value="Home & Bodyweight">At home, bodyweight and bands</option>
+            </select>
+
+            <label htmlFor="plan-duration" className={`${label} mt-4 flex justify-between`}>
+              Length
+              <span className="font-semibold tabular-nums text-slate-900 dark:text-white">{customDuration} min</span>
+            </label>
+            <input
+              id="plan-duration"
+              type="range"
+              min="30"
+              max="90"
+              step="5"
+              value={customDuration}
+              onChange={e => setCustomDuration(parseInt(e.target.value))}
+              className="block w-full h-10 cursor-pointer"
+            />
+
+            <button onClick={handleGenerateWorkoutDirectly} disabled={isGeneratingWorkout} className={`${btn.primary} mt-2 w-full`}>
+              {isGeneratingWorkout ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Planning…
+                </>
+              ) : (
+                'Create workout'
+              )}
+            </button>
+            {generateFailed && (
+              <p role="alert" className="mt-2 text-sm text-rose-700 dark:text-rose-400">
+                Couldn't create a workout. Check your connection and try again.
+              </p>
+            )}
+
+            {activePlanPreview && (
+              <div className="mt-4">
+                <PlanCard
+                  plan={activePlanPreview}
+                  onStart={() => onStartGeneratedWorkout(activePlanPreview)}
+                  onSave={() => onSaveTemplate(activePlanPreview)}
+                  onClear={() => setActivePlanPreview(null)}
+                />
               </div>
             )}
-          </div>
+          </section>
 
-          {/* Current Recovery State Inspector */}
-          <div className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white flex items-center gap-1.5">
-                <Activity className="w-4 h-4 text-blue-500" /> Grounded Recovery Context
-              </h3>
-              <span className="text-[11px] text-slate-500">Live</span>
-            </div>
-
-            {/* Fatigued Groups */}
-            <div>
-              <span className="text-[11px] font-bold uppercase tracking-wider text-rose-500 block mb-1.5">
-                High Exposure (Protect Today)
-              </span>
-              {radar.highExposureMuscles.length > 0 ? (
-                <div className="space-y-1.5">
-                  {radar.highExposureMuscles.map(m => {
-                    const label = formatTimeSinceTraining(m.daysSinceTraining, m.lastTrainedAt, new Date(), true);
-                    return (
-                      <div
-                        key={m.muscleId}
-                        className="flex items-center justify-between text-xs p-2 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-100 dark:border-rose-900/40 text-rose-800 dark:text-rose-300"
-                      >
-                        <span className="font-semibold">{m.name}</span>
-                        <span>{label}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className="text-xs text-slate-400 italic">No muscles currently overloaded.</p>
-              )}
-            </div>
-
-            {/* Recovered Prime Groups */}
-            <div>
-              <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-500 block mb-1.5">
-                Supercompensated & Primed
-              </span>
-              {radar.recoveredMuscles.length > 0 ? (
-                <div className="space-y-1.5">
-                  {radar.recoveredMuscles.slice(0, 4).map(m => {
-                    const label = formatTimeSinceTraining(m.daysSinceTraining, m.lastTrainedAt, new Date(), true);
-                    return (
-                      <div
-                        key={m.muscleId}
-                        className="flex items-center justify-between text-xs p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-100 dark:border-emerald-900/40 text-emerald-800 dark:text-emerald-300"
-                      >
-                        <span className="font-semibold">{m.name}</span>
-                        <span>{label}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className="text-xs text-slate-400 italic">All groups evenly trained.</p>
-              )}
-            </div>
-          </div>
+          <section className="px-1" aria-label="Recovery today">
+            {recoveryLists.map(({ title, dot, muscles, empty }) => (
+              <div key={title} className="mb-5 last:mb-0">
+                <h2 className={`${sectionTitle} flex items-center gap-2`}>
+                  <span className={`w-2.5 h-2.5 rounded-full ${dot}`} />
+                  {title}
+                </h2>
+                {muscles.length > 0 ? (
+                  <ul className="mt-1 divide-y divide-slate-200 dark:divide-slate-800">
+                    {muscles.map(m => (
+                      <li key={m.muscleId} className="py-2 flex justify-between gap-3 text-sm">
+                        <span className="font-medium">{getMuscleBroName(m.name)}</span>
+                        <span className={muted}>{formatTimeSinceTraining(m.daysSinceTraining, m.lastTrainedAt, new Date(), true)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className={`mt-1 text-sm ${muted}`}>{empty}</p>
+                )}
+              </div>
+            ))}
+          </section>
         </div>
       </div>
     </div>

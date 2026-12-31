@@ -7,40 +7,12 @@ import {
   MuscleId,
   UserProfile
 } from '../../types';
-import { MUSCLE_CATALOG, getMuscleBroName, generateCoachInsight, calculateAthleteAge } from '../../lib/muscleMath';
-import { getThemePrimaryHex, getSavedThemePalette, ThemePaletteId } from '../../lib/theme';
-import {
-  ResponsiveContainer,
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  Tooltip,
-  CartesianGrid,
-  LineChart,
-  Line,
-  PieChart,
-  Pie,
-  Cell
-} from 'recharts';
-import {
-  Award,
-  TrendingUp,
-  Activity,
-  Layers,
-  Calendar,
-  Filter,
-  BarChart3,
-  Flame,
-  Search,
-  X,
-  Sparkles,
-  ArrowRight,
-  Cake,
-  LineChart as LineChartIcon,
-  ChevronDown,
-  ChevronUp
-} from 'lucide-react';
+import { getMuscleBroName, generateCoachInsight, calculateAthleteAge } from '../../lib/muscleMath';
+import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
+import { ArrowRight, ChevronRight, Flame, Search, Snowflake, TrendingUp, X } from 'lucide-react';
+import { plainText } from '../ui/format';
+import { btn, card, field, iconBtn, muted, pageTitle, recordText, sectionTitle, selectField } from '../ui/styles';
+import { chartTooltip } from './chartStyle';
 import { ExerciseWeightProgressionModal } from './ExerciseWeightProgressionModal';
 import { StreakCalendarModal } from '../dashboard/StreakCalendarModal';
 
@@ -79,11 +51,6 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     () => generateCoachInsight(radar, musclesData, workouts, personalRecords, userProfile),
     [radar, musclesData, workouts, personalRecords, userProfile]
   );
-
-  const themeAccentColor = useMemo(() => {
-    const pal = (userProfile?.themePalette as ThemePaletteId) || getSavedThemePalette();
-    return getThemePrimaryHex(pal);
-  }, [userProfile?.themePalette]);
 
   // Prepare Volume Over Time data (Last 10 workouts)
   const volumeChartData = workouts
@@ -153,11 +120,13 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     }
   }
 
-  const movementBalanceData = [
-    { name: 'Push Volume', value: pushVol || 1, color: '#3b82f6' },
-    { name: 'Pull Volume', value: pullVol || 1, color: '#10b981' },
-    { name: 'Legs Volume', value: legsVol || 1, color: '#8b5cf6' }
+  const splitTotal = pushVol + pullVol + legsVol;
+  const split = [
+    { name: 'Push', value: pushVol },
+    { name: 'Pull', value: pullVol },
+    { name: 'Legs and other', value: legsVol }
   ];
+  const mostSets = Math.max(20, ...muscleVolumeData.map(m => m.sets7d));
 
   // Filtered & sorted PR list
   const filteredPRs = useMemo(() => {
@@ -193,552 +162,351 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     new Map(personalRecords.map(pr => [pr.exerciseId, pr.exerciseName])).entries()
   ).map(([id, name]) => ({ id, name }));
 
+  const daysGoal = userProfile?.trainingDaysPerWeek || 4;
+  const figures: { name: string; value: string; detail: string }[] = [
+    { name: 'Workouts, last 7 days', value: `${radar.weeklyWorkoutsCount}`, detail: `goal ${daysGoal}` },
+    { name: 'Lifted, last 7 days', value: `${radar.weeklyVolumeKg.toLocaleString()} kg`, detail: `${radar.weeklyTotalSets} sets` },
+    {
+      name: 'Push to pull',
+      value: `${radar.pushPullRatio}`,
+      detail:
+        radar.pushPullRatio >= 0.8 && radar.pushPullRatio <= 1.3
+          ? 'balanced'
+          : radar.pushPullRatio > 1.3
+          ? 'more pushing'
+          : 'more pulling'
+    },
+    {
+      name: 'Lifted, all time',
+      value: `${workouts.reduce((acc, w) => acc + (w.totalVolumeKg || 0), 0).toLocaleString()} kg`,
+      detail: `${workouts.length} ${workouts.length === 1 ? 'workout' : 'workouts'}`
+    }
+  ];
+
   return (
-    <div className="space-y-6 sm:space-y-8 animate-in fade-in duration-300">
-      {/* Header */}
-      <div>
-        <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-          Performance Analytics & Strength Records
-        </h1>
-        <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-1">
-          Quantitative tracking across training tonnage, anatomical stimulus distribution, and estimated 1RMs.
-        </p>
-      </div>
+    <div className="space-y-6">
+      <h1 className={pageTitle}>Stats</h1>
 
-      {/* AI Trainer Coach Insight Card */}
-      <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between space-y-3.5">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="text-xs font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400 flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5" /> AI Coach Insight
-            </span>
-            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${
-              coachInsight.badgeType === 'emerald'
-                ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/25'
-                : coachInsight.badgeType === 'amber'
-                ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/25'
-                : coachInsight.badgeType === 'purple'
-                ? 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/25'
-                : 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/25'
-            }`}>
-              {coachInsight.badge}
-            </span>
-            {athleteAge !== null ? (
-              <span className="px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800/40 text-[10px] font-bold flex items-center gap-1">
-                <Calendar className="w-2.5 h-2.5" /> Age {athleteAge}
+      <div className="grid lg:grid-cols-2 gap-6 items-stretch">
+        {/* Streak and the numbers behind it */}
+        <section className={`${card} overflow-hidden flex flex-col`} aria-label="Summary">
+          <button
+            type="button"
+            onClick={() => setIsStreakCalendarOpen(true)}
+            title="Open the streak calendar"
+            className="w-full p-4 sm:p-5 flex flex-wrap items-center gap-3 text-left cursor-pointer rounded-t-2xl hover:bg-slate-50 dark:hover:bg-slate-800/50 focus-visible:-outline-offset-2 transition-colors duration-150"
+          >
+            <span className="flex-1 min-w-0 max-sm:basis-[80%]">
+              <span className="flex items-center gap-2 text-xl font-bold tabular-nums">
+                {radar.streakState?.isFrozen && !radar.streakState?.workedOutToday ? (
+                  <Snowflake className="w-5 h-5 shrink-0 text-sky-700 dark:text-sky-400" />
+                ) : (
+                  <Flame className={`w-5 h-5 shrink-0 text-orange-600 dark:text-orange-400 ${radar.streakState?.workedOutToday ? 'fill-current' : ''}`} />
+                )}
+                {radar.streakDays}-day streak
               </span>
-            ) : onOpenProfileModal ? (
-              <button
-                onClick={onOpenProfileModal}
-                className="px-2 py-0.5 rounded-full bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/25 text-[10px] font-bold flex items-center gap-1 transition-colors cursor-pointer"
-                title="Add your birthday in Athlete Settings to calibrate biological recovery kinetics"
-              >
-                <Cake className="w-2.5 h-2.5" /> + Birthday
-              </button>
-            ) : null}
-          </div>
-          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-            Live Telemetry
-          </span>
-        </div>
+              <span className={`block text-sm ${muted}`}>
+                {radar.streakState?.workedOutToday
+                  ? 'You trained today'
+                  : radar.streakState?.isFrozen
+                  ? 'Safe if you train today'
+                  : radar.streakDays > 0
+                  ? 'Train today to make it longer'
+                  : 'Log a workout to start one'}
+              </span>
+            </span>
+            <span className="flex gap-1.5 max-sm:order-last max-sm:basis-full">
+              {(radar.streakState?.daysThisWeek || []).map((day, idx) => (
+                <span
+                  key={idx}
+                  title={`${day.dayName}: ${day.trained ? 'trained' : day.isRestDayFreeze ? 'rest day, streak kept' : 'no workout'}${day.isToday ? ' (today)' : ''}`}
+                  className={`max-sm:flex-1 sm:w-7 h-8 rounded-lg flex items-center justify-center text-xs font-medium ${
+                    day.trained
+                      ? 'bg-blue-600 text-white'
+                      : day.isRestDayFreeze
+                      ? 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300'
+                      : `bg-slate-200/60 dark:bg-slate-800 ${muted}`
+                  } ${day.isToday ? 'ring-1 ring-slate-500 dark:ring-slate-400' : ''}`}
+                >
+                  {day.dayName.charAt(0)}
+                </span>
+              ))}
+            </span>
+            <ChevronRight className={`w-4 h-4 shrink-0 ${muted}`} />
+          </button>
+          <dl className="flex-1 px-4 sm:px-5 pb-2 border-t border-slate-200 dark:border-slate-800 divide-y divide-slate-200 dark:divide-slate-800">
+            {figures.map(({ name, value, detail }) => (
+              <div key={name} className="flex items-baseline justify-between gap-3 py-2.5 text-sm">
+                <dt className={`min-w-0 ${muted}`}>{name}</dt>
+                <dd className="shrink-0 text-right tabular-nums">
+                  <span className={`mr-2 ${muted}`}>{detail}</span>
+                  <span className="text-base font-semibold">{value}</span>
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </section>
 
-        <div>
-          <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white leading-snug">
-            {coachInsight.title?.replace(/\*{1,3}([^*]+?)\*{1,3}/g, '$1').replace(/\*/g, '')}
-          </h3>
-          <p className="mt-1 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-            {coachInsight.summary?.replace(/\*{1,3}([^*]+?)\*{1,3}/g, '$1').replace(/\*/g, '')}
+        {/* What the coach makes of it */}
+        <section className={`${card} p-4 sm:p-5 flex flex-col`} aria-labelledby="coach-insight-title">
+          <p className={`text-sm ${muted}`}>From your coach: {plainText(coachInsight.badge)}</p>
+          <h2 id="coach-insight-title" className={`${sectionTitle} mt-0.5`}>{plainText(coachInsight.title)}</h2>
+          <p className="mt-2 text-sm leading-relaxed text-slate-700 dark:text-slate-300">{plainText(coachInsight.summary)}</p>
+          <p className="mt-2 text-sm leading-relaxed text-slate-700 dark:text-slate-300">
+            <strong className="font-semibold text-slate-900 dark:text-white">Next: </strong>
+            {plainText(coachInsight.actionItem)}
           </p>
-        </div>
-
-        {/* Practical Action Item */}
-        <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/60 text-xs font-medium text-slate-700 dark:text-slate-200">
-          <span className="font-bold text-blue-600 dark:text-blue-400 mr-1">Next:</span>
-          {coachInsight.actionItem?.replace(/\*{1,3}([^*]+?)\*{1,3}/g, '$1').replace(/\*/g, '')}
-        </div>
-
-        {/* Quick Metrics Strip */}
-        <div className="grid grid-cols-3 gap-1.5 pt-0.5 text-center">
-          {coachInsight.statsPills.map((pill, idx) => (
-            <div key={idx} className="p-1.5 rounded-lg bg-slate-100/80 dark:bg-slate-800/40 border border-slate-200/60 dark:border-slate-700/40">
-              <span className="text-[9px] font-medium text-slate-400 block uppercase tracking-wider">{pill.label}</span>
-              <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200 truncate block tabular-nums">{pill.value}</span>
-            </div>
-          ))}
-        </div>
-
-        {onNavigateToAI && (
-          <div className="flex items-center justify-end pt-1 border-t border-slate-100 dark:border-slate-800">
-            <button
-              onClick={onNavigateToAI}
-              className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
-            >
-              Discuss Full Strategy with AI Coach <ArrowRight className="w-3 h-3" />
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Top Key Training Vitals & Metrics Banner */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
-        {/* 1. Habit Streak (Interactive — opens Streak Mini Calendar) */}
-        <button
-          type="button"
-          onClick={() => setIsStreakCalendarOpen(true)}
-          title="Click to open training streak calendar"
-          className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-orange-400/60 dark:hover:border-orange-500/40 shadow-xs flex flex-col justify-between text-left transition-all cursor-pointer group active:scale-[0.99]"
-        >
-          <div className="flex items-center justify-between w-full">
-            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider flex items-center gap-1">
-              <Flame className="w-3.5 h-3.5 text-orange-500 fill-orange-500" /> Streak
-            </span>
-            {radar.streakState?.workedOutToday ? (
-              <span className="text-[9px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded">
-                Today ✓
-              </span>
-            ) : radar.streakState?.isFrozen ? (
-              <span className="text-[9px] font-bold text-sky-600 dark:text-sky-400 bg-sky-500/10 border border-sky-500/20 px-1.5 py-0.5 rounded flex items-center gap-0.5">
-                ❄️ Frozen
-              </span>
-            ) : (
-              <Calendar className="w-3.5 h-3.5 text-slate-400 group-hover:text-orange-500 transition-colors" />
+          <dl className="mt-4 flex flex-wrap gap-x-6 gap-y-2 text-sm">
+            {coachInsight.statsPills.map((pill, idx) => (
+              <div key={idx}>
+                <dt className={`text-xs ${muted}`}>{plainText(pill.label)}</dt>
+                <dd className="font-semibold tabular-nums">{plainText(String(pill.value))}</dd>
+              </div>
+            ))}
+            {athleteAge !== null && (
+              <div>
+                <dt className={`text-xs ${muted}`}>Age</dt>
+                <dd className="font-semibold tabular-nums">{athleteAge}</dd>
+              </div>
+            )}
+          </dl>
+          <div className="mt-auto pt-3 -mb-2 flex flex-wrap items-center gap-x-5">
+            {onNavigateToAI && (
+              <button onClick={onNavigateToAI} className={btn.link}>
+                Ask the coach <ArrowRight className="w-4 h-4" />
+              </button>
+            )}
+            {athleteAge === null && onOpenProfileModal && (
+              <button onClick={onOpenProfileModal} className={btn.link} title="Your age makes the recovery estimates more accurate">
+                Add your birthday
+              </button>
             )}
           </div>
-          <p className="mt-1.5 text-xl font-black text-slate-900 dark:text-white tabular-nums">
-            {radar.streakDays}{' '}
-            <span className="text-xs font-medium text-slate-400">days</span>
-          </p>
-          <div className="flex items-center gap-1 mt-2">
-            {(radar.streakState?.daysThisWeek || []).map((day, idx) => (
-              <div
-                key={idx}
-                title={`${day.dayName}: ${day.trained ? 'Trained' : day.isRestDayFreeze ? 'Rest Day (Streak Frozen)' : 'Rest'}${day.isToday ? ' (Today)' : ''}`}
-                className={`w-2.5 h-1.5 rounded-full transition-colors ${
-                  day.trained
-                    ? 'bg-orange-500'
-                    : day.isRestDayFreeze
-                    ? 'bg-sky-400 dark:bg-sky-500'
-                    : day.isToday
-                    ? 'bg-orange-400/40 ring-1 ring-orange-500'
-                    : 'bg-slate-200 dark:bg-slate-700'
-                }`}
-              />
-            ))}
-          </div>
-          <span className="text-[10px] font-semibold text-orange-600/80 dark:text-orange-400/80 mt-2 flex items-center gap-1 group-hover:underline">
-            View calendar <ArrowRight className="w-2.5 h-2.5" />
-          </span>
-        </button>
-
-        {/* 2. Frequency */}
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between">
-          <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider flex items-center gap-1">
-            <Calendar className="w-3.5 h-3.5 text-emerald-500" /> 7D Frequency
-          </span>
-          <p className="mt-1.5 text-xl font-black text-slate-900 dark:text-white">
-            {radar.weeklyWorkoutsCount}{' '}
-            <span className="text-xs font-medium text-slate-400">/ {userProfile?.trainingDaysPerWeek || 4}d</span>
-          </p>
-          <span className="text-[10px] text-slate-400 mt-1 block truncate">
-            Target: {userProfile?.trainingDaysPerWeek || 4} days/wk
-          </span>
-        </div>
-
-        {/* 3. Weekly Volume */}
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between">
-          <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider flex items-center gap-1">
-            <Activity className="w-3.5 h-3.5 text-blue-500" /> Weekly Load
-          </span>
-          <p className="mt-1.5 text-xl font-black text-slate-900 dark:text-white">
-            {radar.weeklyVolumeKg.toLocaleString()}{' '}
-            <span className="text-xs font-medium text-slate-400">kg</span>
-          </p>
-          <span className="text-[10px] text-slate-400 mt-1 block truncate">
-            {radar.weeklyTotalSets} effective sets
-          </span>
-        </div>
-
-        {/* 4. Push / Pull Ratio */}
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between">
-          <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider flex items-center gap-1">
-            <Layers className="w-3.5 h-3.5 text-purple-500" /> Push / Pull
-          </span>
-          <p className="mt-1.5 text-xl font-black text-blue-600 dark:text-blue-400">
-            {radar.pushPullRatio}x
-          </p>
-          <span className="text-[10px] text-slate-400 mt-1 block truncate">
-            {radar.pushPullRatio >= 0.8 && radar.pushPullRatio <= 1.3
-              ? 'Balanced'
-              : radar.pushPullRatio > 1.3
-              ? 'Push dominant'
-              : 'Pull dominant'}
-          </span>
-        </div>
-
-        {/* 5. Lifetime Tonnage */}
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between">
-          <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider flex items-center gap-1">
-            <TrendingUp className="w-3.5 h-3.5 text-slate-400" /> Total Tonnage
-          </span>
-          <p className="mt-1.5 text-xl font-black text-slate-900 dark:text-white">
-            {workouts.reduce((acc, w) => acc + (w.totalVolumeKg || 0), 0).toLocaleString()}{' '}
-            <span className="text-xs font-medium text-slate-400">kg</span>
-          </p>
-          <span className="text-[10px] text-slate-400 mt-1 block truncate">
-            {workouts.length} total workouts
-          </span>
-        </div>
-
-        {/* 6. Personal Records */}
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between">
-          <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider flex items-center gap-1">
-            <Award className="w-3.5 h-3.5 text-amber-500" /> Records (PRs)
-          </span>
-          <p className="mt-1.5 text-xl font-black text-amber-500">
-            {personalRecords.length}
-          </p>
-          <span className="text-[10px] text-slate-400 mt-1 block truncate">
-            Verified 1RM records
-          </span>
-        </div>
+        </section>
       </div>
 
-      {/* Chart Row 1: Volume Progression & Movement Distribution */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Volume Over Time (2 cols) */}
-        <div className="lg:col-span-2 p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <BarChart3 className="w-5 h-5 text-blue-500" />
-                Training Volume Progression (kg)
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Total load lifted per session over your recent workout timeline.
-              </p>
-            </div>
-          </div>
-
-          <div className="h-64 sm:h-72 w-full pt-4">
+      <div className="grid lg:grid-cols-[2fr_1fr] gap-6">
+        <section className={`${card} p-4 sm:p-5 min-w-0`} aria-labelledby="volume-title">
+          <h2 id="volume-title" className={sectionTitle}>Weight lifted per workout</h2>
+          <p className={`text-sm ${muted}`}>In kg, your last {Math.max(volumeChartData.length, 1) === 1 ? 'workout' : `${volumeChartData.length} workouts`}</p>
+          <div className={`mt-4 h-56 sm:h-64 -ml-2 ${muted}`}>
             {volumeChartData.length > 0 ? (
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={volumeChartData}>
-                  <CartesianGrid strokeDasharray="3 3" opacity={0.15} />
-                  <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                  <YAxis tick={{ fontSize: 11 }} />
+                <BarChart data={volumeChartData} margin={{ top: 4, right: 4, bottom: 0, left: 0 }}>
+                  <CartesianGrid vertical={false} stroke="currentColor" opacity={0.2} />
+                  <XAxis dataKey="date" tick={{ fontSize: 12, fill: 'currentColor' }} tickLine={false} axisLine={false} />
+                  <YAxis width={48} tick={{ fontSize: 12, fill: 'currentColor' }} tickLine={false} axisLine={false} tickFormatter={v => Number(v).toLocaleString()} />
                   <Tooltip
-                    contentStyle={{
-                      backgroundColor: '#0f172a',
-                      borderRadius: '12px',
-                      border: '1px solid #334155',
-                      color: '#fff',
-                      fontSize: '12px'
-                    }}
+                    {...chartTooltip}
+                    formatter={(value: any) => [`${Number(value).toLocaleString()} kg`, 'Lifted']}
+                    labelFormatter={(date, items) => (items?.[0]?.payload?.name ? `${items[0].payload.name}, ${date}` : date)}
                   />
-                  <Bar dataKey="volumeKg" fill={themeAccentColor} radius={[6, 6, 0, 0]} name="Volume (kg)" />
+                  <Bar dataKey="volumeKg" fill="var(--color-blue-600)" radius={[6, 6, 0, 0]} maxBarSize={56} isAnimationActive={false} />
                 </BarChart>
               </ResponsiveContainer>
             ) : (
-              <div className="h-full flex items-center justify-center text-xs text-slate-400">
-                Log at least one workout to display volume charts.
-              </div>
+              <p className="h-full flex items-center justify-center text-sm">Your first workout starts this chart.</p>
             )}
           </div>
-        </div>
+        </section>
 
-        {/* Push vs Pull Distribution (1 col) */}
-        <div className="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4 flex flex-col justify-between">
-          <div>
-            <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <Layers className="w-5 h-5 text-purple-500" />
-              Volume Distribution
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Structural balance between Push, Pull, and Lower-body loading.
-            </p>
-          </div>
-
-          <div className="h-48 w-full flex items-center justify-center">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={movementBalanceData}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={50}
-                  outerRadius={75}
-                  paddingAngle={4}
-                  dataKey="value"
-                >
-                  {movementBalanceData.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={entry.color} />
-                  ))}
-                </Pie>
-                <Tooltip />
-              </PieChart>
-            </ResponsiveContainer>
-          </div>
-
-          <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
-            {movementBalanceData.map(item => (
-              <div key={item.name} className="flex items-center justify-between">
-                <span className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
-                  <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: item.color }} />
-                  {item.name}
-                </span>
-                <span className="font-bold text-slate-900 dark:text-white">
-                  {item.value.toLocaleString()} kg
-                </span>
+        <section className={`${card} p-4 sm:p-5`} aria-labelledby="split-title">
+          <h2 id="split-title" className={sectionTitle}>Push, pull and legs</h2>
+          <p className={`text-sm ${muted}`}>Where the weight went, all time</p>
+          <dl className="mt-4 space-y-4">
+            {split.map(({ name, value }) => (
+              <div key={name}>
+                <div className="flex items-baseline justify-between gap-2 text-sm">
+                  <dt className="font-medium">{name}</dt>
+                  <dd className={`tabular-nums ${muted}`}>
+                    {Math.round(value).toLocaleString()} kg
+                    <span className="inline-block w-11 text-right font-semibold text-slate-900 dark:text-white">
+                      {splitTotal > 0 ? Math.round((value / splitTotal) * 100) : 0}%
+                    </span>
+                  </dd>
+                </div>
+                <div className="mt-1.5 h-2.5 rounded-full bg-slate-200/70 dark:bg-slate-800 overflow-hidden" aria-hidden="true">
+                  <div className="h-full rounded-full bg-blue-600" style={{ width: `${splitTotal > 0 ? (value / splitTotal) * 100 : 0}%` }} />
+                </div>
               </div>
             ))}
-          </div>
-        </div>
+          </dl>
+        </section>
       </div>
 
-      {/* Chart Row 2: 7-Day Sets per Muscle Group */}
-      <div className="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
-        <div>
-          <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-            <Activity className="w-5 h-5 text-emerald-500" />
-            7-Day Effective Sets per Muscle Group
-          </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Scientifically optimal hypertrophy volume benchmark is 10–20 hard sets per muscle per week.
-          </p>
-        </div>
-
-        <div className="h-64 sm:h-72 w-full pt-4">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={muscleVolumeData}>
-              <CartesianGrid strokeDasharray="3 3" opacity={0.15} />
-              <XAxis dataKey="name" tick={{ fontSize: 10 }} interval={0} angle={-30} textAnchor="end" height={60} />
-              <YAxis tick={{ fontSize: 11 }} />
-              <Tooltip
-                contentStyle={{
-                  backgroundColor: '#0f172a',
-                  borderRadius: '12px',
-                  border: '1px solid #334155',
-                  color: '#fff',
-                  fontSize: '12px'
-                }}
-              />
-              <Bar dataKey="sets7d" fill="#10b981" radius={[4, 4, 0, 0]} name="7-Day Effective Sets" />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-      </div>
-
-      {/* Personal Records Table (Compact & Collapsible) */}
-      <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Award className="w-4 h-4 text-amber-500 shrink-0" />
-                <span>Verified Personal Records</span>
-                <span className="text-xs font-semibold text-slate-400 tabular-nums">
-                  ({filteredPRs.length})
-                </span>
-              </h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Click any lift to view its weight progression graph.
-              </p>
-            </div>
-          </div>
-
-          {/* Compact Search, Filter & Sort Controls */}
-          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-            <div className="relative flex-1 min-w-[160px] sm:w-48">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={prSearchQuery}
-                onChange={e => setPrSearchQuery(e.target.value)}
-                placeholder="Search lifts..."
-                className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
-              />
-              {prSearchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setPrSearchQuery('')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5 cursor-pointer"
-                  title="Clear search"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-
-            <select
-              value={selectedExerciseForPR}
-              onChange={e => setSelectedExerciseForPR(e.target.value)}
-              aria-label="Filter by movement"
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500 max-w-[160px]"
+      <section className={`${card} p-4 sm:p-5`} aria-labelledby="sets-title">
+        <h2 id="sets-title" className={sectionTitle}>Sets per muscle, last 7 days</h2>
+        <p className={`text-sm ${muted}`}>
+          Most people grow best on 10 to 20 hard sets a week,{' '}
+          <span className="inline-block align-middle w-4 h-2.5 rounded-xs bg-slate-300 dark:bg-slate-700" aria-hidden="true" /> the marked range.
+        </p>
+        <ul className="mt-3 md:columns-2 md:gap-10">
+          {muscleVolumeData.map(m => (
+            <li
+              key={m.name}
+              className="grid grid-cols-[8.5rem_1fr_2.25rem] items-center gap-2 py-1 text-sm break-inside-avoid"
+              title={`${m.name}: ${m.sets7d} sets in 7 days, ${m.sets30d} in 30 days`}
             >
-              <option value="all">All ({personalRecords.length})</option>
-              {prExerciseOptions.map(opt => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.name}
-                </option>
-              ))}
-            </select>
+              <span className="truncate">{m.name}</span>
+              <span className="relative h-2.5 rounded-full bg-slate-200/70 dark:bg-slate-800 overflow-hidden" aria-hidden="true">
+                <span
+                  className="absolute inset-y-0 bg-slate-300 dark:bg-slate-700"
+                  style={{ left: `${(10 / mostSets) * 100}%`, width: `${(10 / mostSets) * 100}%` }}
+                />
+                <span className="absolute inset-y-0 left-0 rounded-full bg-blue-600" style={{ width: `${(m.sets7d / mostSets) * 100}%` }} />
+              </span>
+              <span className="text-right font-semibold tabular-nums">{m.sets7d}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
 
-            <select
-              value={prSortBy}
-              onChange={e => setPrSortBy(e.target.value as '1rm' | 'recent' | 'weight')}
-              aria-label="Sort personal records"
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
-            >
-              <option value="1rm">Top Est. 1RM</option>
-              <option value="recent">Most Recent</option>
-              <option value="weight">Heaviest Load</option>
-            </select>
+      <section className={`${card} p-4 sm:p-5`} aria-labelledby="records-title">
+        <h2 id="records-title" className={sectionTitle}>
+          Personal records <span className={`font-normal tabular-nums ${muted}`}>{filteredPRs.length}</span>
+        </h2>
+        <p className={`text-sm ${muted}`}>Tap a lift to see its progress. 1RM is the most you could likely lift once.</p>
 
-            {selectedExerciseForPR !== 'all' && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <div className="relative w-full sm:w-auto sm:flex-1">
+            <Search className={`w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none ${muted}`} />
+            <input
+              type="text"
+              value={prSearchQuery}
+              onChange={e => setPrSearchQuery(e.target.value)}
+              placeholder="Search lifts"
+              aria-label="Search lifts"
+              className={`${field} pl-10 pr-11`}
+            />
+            {prSearchQuery && (
               <button
                 type="button"
-                onClick={() => {
-                  const match = personalRecords.find(p => p.exerciseId === selectedExerciseForPR);
-                  if (match) {
-                    setSelectedPRForProgression(match);
-                  } else {
-                    const opt = prExerciseOptions.find(o => o.id === selectedExerciseForPR);
-                    setSelectedPRForProgression({
-                      exerciseId: selectedExerciseForPR,
-                      exerciseName: opt?.name || selectedExerciseForPR,
-                      maxWeightKg: 0,
-                      maxReps: 0,
-                      estimated1RMKg: 0,
-                      achievedAt: new Date().toISOString(),
-                      workoutId: ''
-                    });
-                  }
-                }}
-                className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-white bg-blue-600 hover:bg-blue-500 flex items-center gap-1 shrink-0 transition-all cursor-pointer active:scale-95"
-                title="View weight progression graph for selected movement"
+                onClick={() => setPrSearchQuery('')}
+                className={`${iconBtn} absolute right-0.5 top-1/2 -translate-y-1/2`}
+                title="Clear search"
+                aria-label="Clear search"
               >
-                <TrendingUp className="w-3.5 h-3.5" />
-                <span>Graph</span>
+                <X className="w-4 h-4" />
               </button>
             )}
           </div>
-        </div>
-
-        {/* Compact Bounded Leaderboard Table */}
-        <div className={`overflow-x-auto rounded-xl border border-slate-100 dark:border-slate-800/80 ${isPRTableExpanded || hasActivePRFilter ? 'max-h-[300px] overflow-y-auto' : ''}`}>
-          <table className="w-full text-left text-xs border-collapse">
-            <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 backdrop-blur-xs">
-              <tr className="border-b border-slate-200 dark:border-slate-700/80 text-[10px] text-slate-500 dark:text-slate-400 uppercase tracking-wider font-semibold">
-                <th className="py-2 px-3">Exercise</th>
-                <th className="py-2 px-2.5">Best Set</th>
-                <th className="py-2 px-2.5 font-bold text-blue-600 dark:text-blue-400">Est. 1RM</th>
-                <th className="py-2 px-3 text-right">Date</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-              {visiblePRs.length === 0 ? (
-                <tr>
-                  <td colSpan={4} className="py-6 text-center text-slate-400">
-                    <p className="text-xs font-medium">No personal records match your filter.</p>
-                    {hasActivePRFilter && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPrSearchQuery('');
-                          setSelectedExerciseForPR('all');
-                        }}
-                        className="mt-1.5 text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-                      >
-                        Reset filters
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ) : (
-                visiblePRs.map((pr, idx) => {
-                  const unit = 'kg'; // records are stored in kg
-                  return (
-                    <tr
-                      key={`${pr.exerciseId}-${idx}`}
-                      onClick={() => setSelectedPRForProgression(pr)}
-                      className="hover:bg-blue-50/60 dark:hover:bg-blue-950/20 cursor-pointer transition-colors group select-none"
-                      title={`Click to view ${pr.exerciseName} weight progression graph`}
-                    >
-                      <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="text-[10px] font-bold text-slate-400 tabular-nums w-4 shrink-0">
-                            {idx + 1}.
-                          </span>
-                          <span className="truncate group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
-                            {pr.exerciseName}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="py-2 px-2.5 font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap tabular-nums">
-                        {pr.maxWeightKg === 0 ? (
-                          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
-                            BW × {pr.maxReps}
-                          </span>
-                        ) : (
-                          `${pr.maxWeightKg} ${unit} × ${pr.maxReps}`
-                        )}
-                      </td>
-                      <td className="py-2 px-2.5 font-mono font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap tabular-nums">
-                        {pr.maxWeightKg === 0 ? (
-                          <span className="text-[11px] text-slate-500 dark:text-slate-400 font-sans font-medium">
-                            {pr.maxReps} reps
-                          </span>
-                        ) : (
-                          `${pr.estimated1RMKg} ${unit}`
-                        )}
-                      </td>
-                      <td className="py-2 px-3 text-right text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums">
-                        <span className="inline-flex items-center gap-1.5">
-                          <span>
-                            {new Date(pr.achievedAt).toLocaleDateString(undefined, {
-                              month: 'short',
-                              day: 'numeric'
-                            })}
-                          </span>
-                          <TrendingUp className="w-3.5 h-3.5 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors" />
-                        </span>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Compact Show More / Collapse Footer */}
-        {!hasActivePRFilter && filteredPRs.length > DEFAULT_PR_VISIBLE && (
-          <div className="flex items-center justify-between pt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-            <span className="tabular-nums">
-              Showing {visiblePRs.length} of {filteredPRs.length} records
-            </span>
+          <select
+            value={selectedExerciseForPR}
+            onChange={e => setSelectedExerciseForPR(e.target.value)}
+            aria-label="Filter by exercise"
+            className={`${selectField} flex-1 min-w-0 sm:max-w-48`}
+          >
+            <option value="all">All lifts</option>
+            {prExerciseOptions.map(opt => (
+              <option key={opt.id} value={opt.id}>{opt.name}</option>
+            ))}
+          </select>
+          <select
+            value={prSortBy}
+            onChange={e => setPrSortBy(e.target.value as '1rm' | 'recent' | 'weight')}
+            aria-label="Sort personal records"
+            className={`${selectField} flex-1 min-w-0 sm:max-w-40`}
+          >
+            <option value="1rm">Best 1RM</option>
+            <option value="recent">Newest</option>
+            <option value="weight">Heaviest</option>
+          </select>
+          {selectedExerciseForPR !== 'all' && (
             <button
               type="button"
-              onClick={() => setIsPRTableExpanded(prev => !prev)}
-              className="inline-flex items-center gap-1 font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+              onClick={() => {
+                const match = personalRecords.find(p => p.exerciseId === selectedExerciseForPR);
+                if (match) {
+                  setSelectedPRForProgression(match);
+                } else {
+                  const opt = prExerciseOptions.find(o => o.id === selectedExerciseForPR);
+                  setSelectedPRForProgression({
+                    exerciseId: selectedExerciseForPR,
+                    exerciseName: opt?.name || selectedExerciseForPR,
+                    maxWeightKg: 0,
+                    maxReps: 0,
+                    estimated1RMKg: 0,
+                    achievedAt: new Date().toISOString(),
+                    workoutId: ''
+                  });
+                }
+              }}
+              className={`${btn.secondary} max-sm:w-full`}
+              title="See the progress of this lift"
             >
-              {isPRTableExpanded ? (
-                <>
-                  <span>Show top {DEFAULT_PR_VISIBLE}</span>
-                  <ChevronUp className="w-3.5 h-3.5" />
-                </>
-              ) : (
-                <>
-                  <span>Show all {filteredPRs.length}</span>
-                  <ChevronDown className="w-3.5 h-3.5" />
-                </>
-              )}
+              <TrendingUp className="w-4 h-4" /> Progress
             </button>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
 
-      {/* Exercise Weight Progression Graph Modal */}
+        {visiblePRs.length === 0 ? (
+          <div className="py-10 text-center">
+            <p className="text-sm font-medium">{personalRecords.length === 0 ? 'No records yet' : 'No lifts match'}</p>
+            {hasActivePRFilter ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setPrSearchQuery('');
+                  setSelectedExerciseForPR('all');
+                }}
+                className={btn.link}
+              >
+                Show all lifts
+              </button>
+            ) : (
+              <p className={`text-sm ${muted}`}>Finish a workout and your best sets show up here.</p>
+            )}
+          </div>
+        ) : (
+          <table className="mt-3 w-full text-left text-sm tabular-nums">
+            <thead>
+              <tr className={`text-xs ${muted}`}>
+                <th className="py-2 pr-2 font-medium">Lift</th>
+                <th className="py-2 px-2 font-medium text-right">Best set</th>
+                <th className="py-2 pl-2 font-medium text-right">1RM</th>
+                <th className="py-2 pl-4 font-medium text-right max-sm:hidden">Date</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 border-t border-slate-200 dark:border-slate-800">
+              {visiblePRs.map((pr, idx) => {
+                const date = new Date(pr.achievedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+                return (
+                  <tr
+                    key={`${pr.exerciseId}-${idx}`}
+                    onClick={() => setSelectedPRForProgression(pr)}
+                    className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors duration-150"
+                  >
+                    <td className="pr-2">
+                      <button
+                        type="button"
+                        className="w-full min-h-12 py-2 text-left font-medium cursor-pointer rounded-lg"
+                        aria-label={`${pr.exerciseName}, see progress`}
+                      >
+                        {pr.exerciseName}
+                        <span className={`block text-xs font-normal sm:hidden ${muted}`}>{date}</span>
+                      </button>
+                    </td>
+                    <td className={`px-2 text-right whitespace-nowrap ${muted}`}>
+                      {pr.maxWeightKg === 0 ? `BW × ${pr.maxReps}` : `${pr.maxWeightKg} kg × ${pr.maxReps}`}
+                    </td>
+                    <td className={`pl-2 text-right whitespace-nowrap font-semibold ${pr.maxWeightKg === 0 ? '' : recordText}`}>
+                      {pr.maxWeightKg === 0 ? `${pr.maxReps} reps` : `${pr.estimated1RMKg} kg`}
+                    </td>
+                    <td className={`pl-4 text-right whitespace-nowrap max-sm:hidden ${muted}`}>{date}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+
+        {!hasActivePRFilter && filteredPRs.length > DEFAULT_PR_VISIBLE && (
+          <button type="button" onClick={() => setIsPRTableExpanded(prev => !prev)} className={`${btn.quiet} mt-2 w-full`} aria-expanded={isPRTableExpanded}>
+            {isPRTableExpanded ? `Show the top ${DEFAULT_PR_VISIBLE}` : `Show all ${filteredPRs.length}`}
+          </button>
+        )}
+      </section>
+
       {selectedPRForProgression && (
         <ExerciseWeightProgressionModal
           exerciseId={selectedPRForProgression.exerciseId}
@@ -750,7 +518,6 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
         />
       )}
 
-      {/* Interactive Training Streak Mini Calendar Modal */}
       <StreakCalendarModal
         isOpen={isStreakCalendarOpen}
         onClose={() => setIsStreakCalendarOpen(false)}

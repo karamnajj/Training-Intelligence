@@ -9,8 +9,7 @@ import {
 } from '../../types';
 import { EXERCISES_MAP, canonicalExerciseId, isBodyweightExercise } from '../../lib/exerciseDatabase';
 import {
-  calculateProgressiveOverload,
-  MUSCLE_CATALOG
+  calculateProgressiveOverload
 } from '../../lib/muscleMath';
 import {
   ActiveWorkoutSession,
@@ -30,26 +29,34 @@ import { isGenericWorkoutName, suggestWorkoutName } from '../../lib/workoutRecom
 import { nativeHaptics } from '../../lib/nativeBridge';
 import { ExerciseSelectorModal } from './ExerciseSelectorModal';
 import { PlateCalculatorModal } from './PlateCalculatorModal';
+import { SetRow, SetRowHeadings } from './SetRow';
+import { countSets, withoutSet } from './removeSets';
+import { Modal } from '../ui/Modal';
+import { Menu } from '../ui/Menu';
+import { btn, card, field, iconBtn, label, muted, overlaySelect, recordText, sectionTitle, selectField } from '../ui/styles';
 import {
-  Clock,
-  Plus,
-  Trash2,
-  Check,
-  Disc,
-  TrendingUp,
-  RotateCcw,
+  ArrowLeftRight,
   Calendar,
-  Settings2,
-  X,
-  AlertCircle,
-  Dumbbell,
-  Play,
-  Pause,
-  Minimize2,
-  Trophy,
+  Check,
+  ChevronDown,
+  Disc,
   Loader2,
-  Sparkles
+  MoreHorizontal,
+  Pause,
+  PersonStanding,
+  Play,
+  Plus,
+  Settings2,
+  Timer,
+  Trash2,
+  TrendingUp,
+  Trophy,
+  X
 } from 'lucide-react';
+
+const REST_CHOICES = [30, 60, 90, 120, 180, 300];
+const restLabel = (seconds: number) =>
+  seconds >= 120 && seconds % 60 === 0 ? `${seconds / 60} min` : `${seconds}s`;
 
 interface ActiveWorkoutProps {
   /** Whose workout this is. Render with key={ownerId}, so a change of account starts afresh. */
@@ -101,7 +108,8 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
     return startIso ? toDateTimeLocal(new Date(startIso)) : toDateTimeLocal(new Date());
   });
   const [showDatePickerModal, setShowDatePickerModal] = useState(false);
-  const [showDiscardConfirmModal, setShowDiscardConfirmModal] = useState(false);
+  /** Open when set: asked for with the Discard button, or because a removal would leave nothing */
+  const [discardQuestion, setDiscardQuestion] = useState<'asked' | 'empty' | null>(null);
 
   // Exercises State
   const [exercises, setExercises] = useState<WorkoutExercise[]>(() => {
@@ -699,21 +707,13 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
     setShowExerciseSelector(false);
   };
 
-  const handleRemoveExercise = (index: number) => {
-    setExercises(prev => {
-      const remaining = prev.filter((_, i) => i !== index);
-      const totalRemainingSets = remaining.reduce(
-        (sum, e) => sum + (Array.isArray(e.sets) ? e.sets.length : 0),
-        0
-      );
-      if (totalRemainingSets === 0 || remaining.length === 0) {
-        clearActiveWorkoutSession(ownerId, workoutIdRef.current);
-        onCancelWorkout();
-        return [];
-      }
-      return remaining;
-    });
+  /** Takes the change, or asks first when it would leave the workout empty: only a clear yes discards it */
+  const keepOrAsk = (remaining: WorkoutExercise[]) => {
+    if (countSets(remaining) === 0) setDiscardQuestion('empty');
+    else setExercises(remaining);
   };
+
+  const handleRemoveExercise = (index: number) => keepOrAsk(exercises.filter((_, i) => i !== index));
 
   const handleAddSet = (exerciseIndex: number) => {
     setExercises(prev => {
@@ -767,7 +767,7 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
     });
   };
 
-  const handleUpdateSetMultiple = (
+  const handleUpdateSet = (
     exerciseIndex: number,
     setIndex: number,
     updates: Partial<WorkoutSet>
@@ -792,39 +792,8 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
     });
   };
 
-  const handleRemoveSet = (exerciseIndex: number, setIndex: number) => {
-    setExercises(prev => {
-      const updated = [...prev];
-      const curr = Array.isArray(updated[exerciseIndex]?.sets) ? updated[exerciseIndex].sets : [];
-      const filteredSets = curr
-        .filter((_, i) => i !== setIndex)
-        .map((s, idx) => ({ ...s, setNumber: idx + 1 }));
-
-      updated[exerciseIndex] = {
-        ...updated[exerciseIndex],
-        sets: filteredSets
-      };
-
-      // Filter out exercises that have no sets remaining
-      const remainingExercises = updated.filter(
-        e => Array.isArray(e.sets) && e.sets.length > 0
-      );
-
-      const totalRemainingSets = remainingExercises.reduce(
-        (sum, e) => sum + (e.sets?.length || 0),
-        0
-      );
-
-      // If all sets are deleted across the workout, delete/discard the whole workout
-      if (totalRemainingSets === 0) {
-        clearActiveWorkoutSession(ownerId, workoutIdRef.current);
-        onCancelWorkout();
-        return [];
-      }
-
-      return remainingExercises;
-    });
-  };
+  const handleRemoveSet = (exerciseIndex: number, setIndex: number) =>
+    keepOrAsk(withoutSet(exercises, exerciseIndex, setIndex));
 
   const handleUpdateExerciseRest = (exerciseIndex: number, restSeconds: number) => {
     setExercises(prev => {
@@ -833,32 +802,6 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
         ...updated[exerciseIndex],
         targetRestSeconds: restSeconds
       };
-      return updated;
-    });
-  };
-
-  const handleUpdateSet = (
-    exerciseIndex: number,
-    setIndex: number,
-    field: keyof WorkoutSet,
-    val: any
-  ) => {
-    setExercises(prev => {
-      const updated = [...prev];
-      const currentSet = { ...updated[exerciseIndex].sets[setIndex], [field]: val };
-
-      if (field === 'completed' && val === true) {
-        currentSet.completedAt = new Date().toISOString();
-        const targetRest = updated[exerciseIndex].targetRestSeconds || 90;
-        startRestTimer(targetRest);
-        if (currentSet.isPR) {
-          nativeHaptics.success();
-        } else {
-          nativeHaptics.medium();
-        }
-      }
-
-      updated[exerciseIndex].sets[setIndex] = currentSet;
       return updated;
     });
   };
@@ -966,7 +909,8 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
         confetti({
           particleCount: 100,
           spread: 70,
-          origin: { y: 0.6 }
+          origin: { y: 0.6 },
+          disableForReducedMotion: true
         });
       } catch {
         // ignore
@@ -982,66 +926,43 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
   };
 
   const parsedDate = new Date(workoutDateTime);
+  const dateLabel = `${parsedDate.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}, ${parsedDate.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
+  const restIsOn = restTimerSeconds !== null || restCompletedNotice;
 
   return (
-    <div className="min-h-screen bg-slate-900 text-slate-100 flex flex-col">
-      {/* Sticky Top Gym Command Bar */}
-      <header className="sticky top-0 z-40 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 px-3 sm:px-6 py-2.5 sm:py-3 w-full">
-        <div className="max-w-4xl mx-auto flex items-center justify-between gap-2 sm:gap-4 min-w-0">
-          <div className="flex items-center gap-2 min-w-0 flex-1">
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
+      <header className="sticky top-0 z-40 -mt-[var(--safe-area-top)] pt-[calc(0.5rem+var(--safe-area-top))] pb-2 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6">
+        <div className="max-w-3xl mx-auto flex flex-wrap items-center gap-x-1 sm:gap-x-2 gap-y-1">
+          {onMinimize && (
+            <button
+              type="button"
+              onClick={onMinimize}
+              className={`${iconBtn} order-1 -ml-1`}
+              title="Back to the app. The workout keeps running."
+              aria-label="Minimize workout"
+            >
+              <ChevronDown className="w-6 h-6" />
+            </button>
+          )}
+          <input
+            type="text"
+            value={workoutName}
+            onChange={e => setWorkoutName(e.target.value)}
+            className="order-2 flex-1 basis-0 min-w-0 h-11 px-2 rounded-lg bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 focus:bg-white dark:focus:bg-slate-950 focus:outline-hidden focus:ring-2 focus:ring-blue-500 text-base max-[359px]:text-sm max-[359px]:px-1 font-semibold truncate transition-colors duration-150"
+            placeholder="Workout name"
+            aria-label="Workout name"
+          />
+
+          <div className="order-4 sm:order-3 w-full sm:w-auto flex items-center gap-1">
             <button
               onClick={toggleWorkoutTimer}
-              className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl font-mono font-bold text-xs sm:text-sm shrink-0 transition-colors ${
-                isTimerRunning
-                  ? 'bg-blue-600/20 border border-blue-500/30 text-blue-400 hover:bg-blue-600/30'
-                  : 'bg-amber-500/20 border border-amber-500/40 text-amber-300 hover:bg-amber-500/30'
-              }`}
+              className={`${btn.quiet} max-sm:mr-auto tabular-nums ${isTimerRunning ? '' : 'text-amber-700 dark:text-amber-400'}`}
               title={isTimerRunning ? 'Pause workout clock' : 'Resume workout clock'}
+              aria-label={`${isTimerRunning ? 'Pause' : 'Resume'} workout clock, ${formatTime(elapsedSeconds)}`}
             >
-              {isTimerRunning ? (
-                <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-blue-400 shrink-0" />
-              ) : (
-                <Play className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400 shrink-0 fill-current" />
-              )}
+              {isTimerRunning ? <Pause className="w-4 h-4 shrink-0" /> : <Play className="w-4 h-4 shrink-0 fill-current" />}
               <span>{formatTime(elapsedSeconds)}</span>
-              {!isTimerRunning && (
-                <span className="text-[10px] font-sans font-semibold uppercase tracking-wider text-amber-400/90 ml-0.5">
-                  Paused
-                </span>
-              )}
-            </button>
-            <input
-              type="text"
-              value={workoutName}
-              onChange={e => setWorkoutName(e.target.value)}
-              className="font-bold text-sm sm:text-base md:text-lg bg-transparent border-b border-transparent hover:border-slate-700 focus:border-blue-500 focus:outline-hidden text-white min-w-0 flex-1 truncate"
-              placeholder="Workout name"
-            />
-          </div>
-
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {/* Workout Date Selector Button */}
-            <button
-              id="workout-date-btn"
-              onClick={() => setShowDatePickerModal(true)}
-              className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors"
-              title="Change workout date and time"
-            >
-              <Calendar className="w-3.5 h-3.5 text-blue-400" />
-              <span className="hidden sm:inline">
-                {parsedDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
-              </span>
-            </button>
-
-            <button
-              onClick={() => {
-                setPlateCalcInitialWeight(60);
-                setShowPlateCalculator(true);
-              }}
-              className="p-1.5 sm:p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
-              title="Barbell Plate Calculator"
-            >
-              <Disc className="w-4 h-4" />
+              {!isTimerRunning && <span className="font-medium max-[360px]:sr-only">Paused</span>}
             </button>
 
             <button
@@ -1052,51 +973,52 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
                   toggleRestPause();
                 }
               }}
-              className={`p-1.5 sm:p-2 rounded-xl transition-colors flex items-center gap-1 ${
-                restTimerSeconds !== null
-                  ? 'bg-amber-500/20 text-amber-400 border border-amber-500/40'
-                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
-              }`}
-              title="Quick Rest Timer"
+              className={btn.quiet}
+              title={restTimerSeconds === null ? 'Start a 90 second rest' : isRestPaused ? 'Resume rest' : 'Pause rest'}
             >
-              <RotateCcw className={`w-4 h-4 text-amber-400 ${restTimerSeconds !== null && !isRestPaused ? 'animate-spin' : ''}`} />
-              <span className="hidden md:inline text-xs font-semibold text-amber-400">
-                {restTimerSeconds !== null ? formatTime(restTimerSeconds) : 'Rest'}
-              </span>
+              <Timer className="w-4 h-4 shrink-0 max-[360px]:hidden" />
+              Rest
+            </button>
+
+            <button
+              onClick={() => {
+                setPlateCalcInitialWeight(60);
+                setShowPlateCalculator(true);
+              }}
+              className={btn.quiet}
+              title="Work out which plates to load"
+            >
+              <Disc className="w-4 h-4 shrink-0 max-[360px]:hidden" />
+              Plates
             </button>
 
             <div ref={timerSettingsRef} className="relative">
               <button
                 type="button"
                 onClick={() => setShowTimerSettings(value => !value)}
-                className={`p-1.5 sm:p-2 rounded-xl transition-colors ${
-                  showTimerSettings
-                    ? 'bg-blue-600/30 text-blue-300 border border-blue-500/40'
-                    : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
-                }`}
+                className={iconBtn}
                 title="Workout timer auto-pause settings"
                 aria-label="Workout timer auto-pause settings"
                 aria-expanded={showTimerSettings}
               >
-                <Settings2 className="w-4 h-4" />
+                <Settings2 className="w-5 h-5" />
               </button>
 
               {showTimerSettings && (
-                <div className="absolute right-0 top-full mt-2 z-50 w-64 rounded-xl border border-slate-700 bg-slate-800 p-3 shadow-2xl">
-                  <div className="flex items-center justify-between gap-2">
-                    <label htmlFor="workout-inactivity-timeout" className="text-xs font-bold text-white">Auto-pause after inactivity</label>
+                <div className="modal-panel absolute right-0 top-full mt-2 z-50 w-72 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-4 shadow-xl">
+                  <div className="flex items-start justify-between gap-2">
+                    <label htmlFor="workout-inactivity-timeout" className="pt-2 text-sm font-semibold">
+                      Pause the clock when idle for
+                    </label>
                     <button
                       type="button"
                       onClick={() => setShowTimerSettings(false)}
-                      className="text-slate-400 hover:text-white p-0.5 rounded"
+                      className={`${iconBtn} -mt-1 -mr-2`}
                       aria-label="Close timer settings"
                     >
-                      <X className="w-3.5 h-3.5" />
+                      <X className="w-4 h-4" />
                     </button>
                   </div>
-                  <p className="mt-1 text-[11px] text-slate-400 leading-snug">
-                    Stops the clock automatically if you forget to finish. Warns 5 minutes before pausing.
-                  </p>
                   <select
                     id="workout-inactivity-timeout"
                     value={inactivityTimeoutMs}
@@ -1107,78 +1029,62 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
                       lastActivityAtRef.current = Date.now();
                       setShowInactivityWarning(false);
                     }}
-                    className="mt-2 w-full rounded-lg border border-slate-600 bg-slate-900 px-2.5 py-2 text-sm text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                    className={`${selectField} mt-2`}
                   >
                     {[15, 20, 30, 45, 60].map(minutes => (
-                      <option key={minutes} value={minutes * 60000}>{minutes} minutes</option>
+                      <option key={minutes} value={minutes * 60000}>
+                        {minutes} minutes{minutes * 60000 === DEFAULT_INACTIVITY_TIMEOUT_MS ? ' (default)' : ''}
+                      </option>
                     ))}
                   </select>
-                  <p className="mt-2 text-[10px] text-slate-400">
-                    Default: {DEFAULT_INACTIVITY_TIMEOUT_MS / 60000} minutes. Progress is saved automatically.
+                  <p className={`mt-2 text-xs ${muted}`}>
+                    For when you forget to finish. You get a warning 5 minutes before, and your sets are always saved.
                   </p>
                 </div>
               )}
             </div>
-
-            {onMinimize && (
-              <button
-                type="button"
-                onClick={onMinimize}
-                className="p-1.5 sm:p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors"
-                title="Minimize workout and view app"
-              >
-                <Minimize2 className="w-4 h-4 text-slate-300" />
-              </button>
-            )}
-
-            <button
-              id="finish-workout-btn"
-              onClick={() => {
-                if (exercises.length === 0) {
-                  setShowExerciseSelector(true);
-                  return;
-                }
-                if (isGenericWorkoutName(workoutName) && exercises.length > 0) {
-                  setWorkoutName(suggestWorkoutName(exercises, previousWorkouts, EXERCISES_MAP));
-                }
-                setShowFinishModal(true);
-              }}
-              className="flex items-center gap-1 sm:gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-lg shadow-emerald-950 transition-all shrink-0"
-            >
-              <Check className="w-3.5 h-3.5 sm:w-4 sm:h-4 stroke-[2.5]" />
-              <span>Finish</span>
-            </button>
           </div>
+
+          <button
+            id="finish-workout-btn"
+            onClick={() => {
+              if (exercises.length === 0) {
+                setShowExerciseSelector(true);
+                return;
+              }
+              if (isGenericWorkoutName(workoutName) && exercises.length > 0) {
+                setWorkoutName(suggestWorkoutName(exercises, previousWorkouts, EXERCISES_MAP));
+              }
+              setShowFinishModal(true);
+            }}
+            className={`${btn.primary} order-3 sm:order-4 shrink-0`}
+          >
+            Finish
+          </button>
         </div>
 
         {(showInactivityWarning || autoPausedForInactivity) && (
           <div
-            className={`max-w-4xl mx-auto mt-2 rounded-xl border px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 ${
-              autoPausedForInactivity
-                ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
-                : 'border-blue-500/40 bg-blue-500/10 text-blue-200'
-            }`}
+            className="max-w-3xl mx-auto mt-2 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200 px-3 py-2 text-sm flex flex-wrap items-center justify-between gap-2"
             data-inactivity-banner
             role="status"
             aria-live="polite"
           >
-            <span>
+            <span className="tabular-nums">
               {autoPausedForInactivity
-                ? `Timer auto-paused after ${inactivityTimeoutMs / 60000} min without workout activity. Your workout is saved.`
-                : `No workout activity detected — auto-pausing in ${formatTime(inactivitySecondsLeft)}.`}
+                ? `Clock paused after ${inactivityTimeoutMs / 60000} minutes without activity. Your workout is saved.`
+                : `Still training? The clock pauses in ${formatTime(inactivitySecondsLeft)}.`}
             </span>
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-2 shrink-0 ml-auto">
               {autoPausedForInactivity ? (
-                <button
-                  type="button"
-                  onClick={toggleWorkoutTimer}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] transition-colors"
-                >
-                  <Play className="w-3 h-3 fill-current" />
-                  Resume Timer
+                <button type="button" onClick={toggleWorkoutTimer} className={btn.primary}>
+                  Resume clock
                 </button>
               ) : (
                 <>
+                  <button type="button" onClick={toggleWorkoutTimer} className={btn.quiet}>
+                    Pause now
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -1186,529 +1092,197 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
                       setShowInactivityWarning(false);
                       syncToStorage();
                     }}
-                    className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-[11px] transition-colors"
+                    className={btn.primary}
                   >
-                    Keep Going
-                  </button>
-                  <button
-                    type="button"
-                    onClick={toggleWorkoutTimer}
-                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-[11px] transition-colors border border-slate-700"
-                  >
-                    Pause Now
+                    Keep going
                   </button>
                 </>
               )}
             </div>
           </div>
         )}
-
-        {/* Live Rest Timer Bar (if active or completed notice) */}
-        {(restTimerSeconds !== null || restCompletedNotice) && (
-          <div className="max-w-4xl mx-auto mt-2 pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
-            {restCompletedNotice ? (
-              <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300">
-                <Check className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span className="font-bold text-xs sm:text-sm">Rest Complete! Ready for next set</span>
-              </div>
-            ) : (
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={toggleRestPause}
-                  className={`p-1.5 rounded-lg transition-colors flex items-center justify-center ${
-                    isRestPaused
-                      ? 'bg-amber-500 text-slate-950 hover:bg-amber-400'
-                      : 'bg-slate-800 text-amber-400 hover:bg-slate-700'
-                  }`}
-                  title={isRestPaused ? 'Resume rest countdown' : 'Pause rest countdown'}
-                >
-                  {isRestPaused ? <Play className="w-3.5 h-3.5 fill-current" /> : <Pause className="w-3.5 h-3.5" />}
-                </button>
-                <span className="font-semibold text-amber-400 flex items-center gap-1">
-                  <RotateCcw className={`w-3.5 h-3.5 ${!isRestPaused ? 'animate-spin' : ''}`} /> Rest:
-                </span>
-                <span className="font-mono text-sm sm:text-base font-bold text-white tracking-wider">
-                  {formatTime(restTimerSeconds || 0)}
-                </span>
-                {isRestPaused && (
-                  <span className="text-[10px] font-semibold text-amber-400/90 uppercase tracking-wider bg-amber-500/10 px-1.5 py-0.5 rounded">
-                    Paused
-                  </span>
-                )}
-              </div>
-            )}
-
-            <div className="flex items-center gap-1 sm:gap-1.5 ml-auto">
-              <button
-                onClick={() => addRestSeconds(30)}
-                className="px-2 py-1 rounded-md bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 font-semibold text-[11px] flex items-center gap-0.5 transition-colors"
-                title="Add 30 seconds"
-              >
-                <Plus className="w-3 h-3" />
-                <span>30s</span>
-              </button>
-
-              {[30, 60, 90, 120, 180, 300].map(sec => (
-                <button
-                  key={sec}
-                  onClick={() => startRestTimer(sec)}
-                  className={`px-2 py-1 rounded-md font-semibold text-[11px] transition-colors ${
-                    restTimerTotal === sec && !restCompletedNotice
-                      ? 'bg-amber-500 text-slate-950 font-bold'
-                      : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                  }`}
-                  title={`Start ${sec === 300 ? '5 minute' : sec >= 60 ? `${sec / 60} minute` : `${sec} second`} rest countdown`}
-                >
-                  {sec === 300 ? '5m' : sec === 180 ? '3m' : sec === 120 ? '2m' : `${sec}s`}
-                </button>
-              ))}
-
-              <button
-                onClick={dismissRestTimer}
-                className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white text-[11px] transition-colors flex items-center gap-0.5"
-                title="Dismiss rest countdown"
-              >
-                <X className="w-3 h-3" />
-                <span>{restCompletedNotice ? 'Close' : 'Skip'}</span>
-              </button>
-            </div>
-          </div>
-        )}
       </header>
 
-      {/* Main Exercises Workout Arena */}
-      <main className="flex-1 max-w-4xl w-full mx-auto p-3 sm:p-6 space-y-4 sm:space-y-6">
-        {/* Workout Volume & Set Ticker Bar */}
-        <div className="grid grid-cols-3 gap-2 sm:gap-3 p-3 sm:p-3.5 rounded-2xl bg-slate-800/50 border border-slate-800 text-center transition-all">
-          <div>
-            <span className="text-[10px] sm:text-[11px] font-medium text-slate-400 uppercase tracking-wider">Volume</span>
-            <p className="text-sm sm:text-base font-bold text-white">{stats.volume.toLocaleString()} <span className="text-[10px] sm:text-xs text-slate-400">kg</span></p>
-          </div>
-          <div>
-            <span className="text-[10px] sm:text-[11px] font-medium text-slate-400 uppercase tracking-wider">Sets</span>
-            <p className="text-sm sm:text-base font-bold text-blue-400">{stats.completedSets}</p>
-          </div>
-          <div>
-            <span className="text-[10px] sm:text-[11px] font-medium text-slate-400 uppercase tracking-wider">Muscles</span>
-            <p className="text-sm sm:text-base font-bold text-emerald-400">{stats.musclesCount}</p>
-          </div>
-        </div>
-
-        {/* Date/Time Banner reminder */}
-        <div className="px-4 py-2.5 rounded-2xl bg-slate-800/40 border border-slate-700/50 flex items-center justify-between text-xs text-slate-300">
-          <div className="flex items-center gap-2">
-            <Calendar className="w-4 h-4 text-blue-400" />
-            <span>
-              Session Date:{' '}
-              <strong className="text-white">
-                {parsedDate.toLocaleDateString(undefined, {
-                  weekday: 'short',
-                  month: 'short',
-                  day: 'numeric'
-                })}{' '}
-                at{' '}
-                {parsedDate.toLocaleTimeString(undefined, {
-                  hour: '2-digit',
-                  minute: '2-digit'
-                })}
-              </strong>
-            </span>
-          </div>
+      <main className="flex-1 max-w-3xl w-full mx-auto px-3 sm:px-6 pt-2 pb-8 space-y-4">
+        {/* When, and what has been done so far */}
+        <div className={`flex flex-wrap items-center justify-between gap-x-4 px-1 text-sm ${muted}`}>
           <button
+            id="workout-date-btn"
             type="button"
             onClick={() => setShowDatePickerModal(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 text-blue-400 hover:text-blue-300 border border-blue-500/30 hover:border-blue-500/50 font-semibold text-xs transition-all shadow-xs active:scale-95 cursor-pointer shrink-0"
+            className="inline-flex items-center gap-1.5 min-h-10 rounded-lg font-medium hover:text-slate-900 dark:hover:text-white transition-colors duration-150 cursor-pointer"
+            title="Change workout date and time"
           >
-            <Calendar className="w-3.5 h-3.5 text-blue-400" />
-            <span>Change Date</span>
+            <Calendar className="w-4 h-4" />
+            {dateLabel}
           </button>
+          <p className="flex gap-3 tabular-nums">
+            <span>
+              <strong className="font-semibold text-slate-900 dark:text-white">{stats.completedSets}</strong>{' '}
+              {stats.completedSets === 1 ? 'set' : 'sets'}
+            </span>
+            <span>
+              <strong className="font-semibold text-slate-900 dark:text-white">{stats.volume.toLocaleString()}</strong> kg
+            </span>
+            <span>
+              <strong className="font-semibold text-slate-900 dark:text-white">{stats.musclesCount}</strong>{' '}
+              {stats.musclesCount === 1 ? 'muscle' : 'muscles'}
+            </span>
+          </p>
         </div>
 
-        {/* Empty State when no exercises are in session */}
         {exercises.length === 0 && (
-          <div className="p-8 rounded-2xl bg-slate-800/40 border border-dashed border-slate-700/80 text-center space-y-3">
-            <div className="w-12 h-12 mx-auto rounded-2xl bg-blue-600/10 border border-blue-500/20 flex items-center justify-center text-blue-400">
-              <Dumbbell className="w-6 h-6" />
-            </div>
-            <div>
-              <h3 className="text-sm font-bold text-white">No Exercises in Session Yet</h3>
-              <p className="text-xs text-slate-400 max-w-xs mx-auto mt-1">
-                Choose an exercise below to start tracking your sets and reps.
-              </p>
-            </div>
+          <div className="py-12 text-center">
+            <h2 className={sectionTitle}>No exercises yet</h2>
+            <p className={`mt-1 text-sm ${muted}`}>Add your first one to start logging sets.</p>
           </div>
         )}
 
-        {/* Exercises List */}
         {exercises.map((ex, exIdx) => {
           const def = EXERCISES_MAP[ex.exerciseId];
           const isBWCompatible = isBodyweightExercise(ex.exerciseId, ex.exerciseName, def?.equipment);
           const isBW = isBWCompatible ? (ex.isBodyweight ?? true) : false;
           const prev = getPreviousPerformance(ex.exerciseId, ex.exerciseName);
           const prevSets = Array.isArray(prev?.sets) ? prev.sets : [];
+          // Only for the "Last time" line: hints match sets by position, so they need the full list
+          const prevDone = prevSets.filter(s => s && s.completed !== false);
           const overloadAdvice = prev && prevSets.length > 0
             ? calculateProgressiveOverload(prevSets.map(s => ({ weightKg: s.weightKg, reps: s.reps })))
             : null;
           const exercisePR = getExercisePR(ex.exerciseId, ex.exerciseName, isBW);
           const currentSets = Array.isArray(ex.sets) ? ex.sets : [];
+          const restSeconds = ex.targetRestSeconds || 90;
 
           return (
-            <div
-              key={ex.id || exIdx}
-              className="rounded-2xl bg-slate-800/80 border border-slate-700/70 shadow-lg overflow-hidden"
-            >
-              {/* Exercise Card Header */}
-              <div className="p-3.5 sm:p-4 bg-slate-800/90 border-b border-slate-700/60 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
-                  <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 font-bold text-xs shrink-0">
-                    {exIdx + 1}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <h3 className="font-bold text-white text-sm sm:text-base truncate">
-                      {ex.exerciseName}
-                    </h3>
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] sm:text-xs text-slate-400 mt-0.5">
-                      <span className="capitalize">{def?.category || 'Strength'}</span>
-                      <span>•</span>
-                      <span className="capitalize">{def?.equipment ? def.equipment.replace(/_/g, ' ') : (isBW ? 'Bodyweight' : 'Barbell')}</span>
-                      {isBWCompatible && (
-                        <>
-                          <span>•</span>
-                          {/* Bodyweight option toggle button - only for bodyweight compatible exercises */}
-                          <button
-                            type="button"
-                            onClick={() => handleToggleExerciseBodyweight(exIdx)}
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold text-[11px] transition-all border ${
-                              isBW
-                                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30'
-                                : 'bg-slate-900/60 text-slate-400 border-slate-700/60 hover:text-slate-200 hover:bg-slate-800'
-                            }`}
-                            title={isBW ? "Bodyweight mode active (BW / added weight). Click to switch to external weight." : "Switch exercise to Bodyweight (BW)"}
-                          >
-                            <span className={`w-1.5 h-1.5 rounded-full ${isBW ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
-                            {isBW ? 'Bodyweight (BW)' : 'Bodyweight'}
-                          </button>
-                        </>
-                      )}
-                      <span>•</span>
-                      <div className="inline-flex items-center gap-1 bg-slate-900/60 border border-slate-700/60 rounded px-1.5 py-0.5 text-amber-400">
-                        <RotateCcw className="w-3 h-3 text-amber-400/90 shrink-0" />
-                        <select
-                          aria-label={`Target rest time for ${ex.exerciseName}`}
-                          value={ex.targetRestSeconds || 90}
-                          onChange={e => handleUpdateExerciseRest(exIdx, parseInt(e.target.value) || 90)}
-                          className="bg-transparent text-amber-400 font-semibold text-[11px] cursor-pointer focus:outline-none focus:ring-0"
-                          title="Rest countdown timer after completing a set"
-                        >
-                          <option value={30} className="bg-slate-900 text-white">Rest: 30s</option>
-                          <option value={60} className="bg-slate-900 text-white">Rest: 60s</option>
-                          <option value={90} className="bg-slate-900 text-white">Rest: 90s</option>
-                          <option value={120} className="bg-slate-900 text-white">Rest: 2m</option>
-                          <option value={180} className="bg-slate-900 text-white">Rest: 3m</option>
-                          <option value={300} className="bg-slate-900 text-white">Rest: 5m</option>
-                        </select>
-                      </div>
-                    </div>
-                  </div>
+            <section key={ex.id || exIdx} className={`${card} p-3 sm:p-4`} aria-label={ex.exerciseName}>
+              <div className="flex items-start gap-2">
+                <div className="min-w-0 flex-1 pl-1">
+                  <h2 className="text-base font-semibold leading-snug wrap-anywhere">{ex.exerciseName}</h2>
+                  <p className={`text-sm first-letter:uppercase ${muted}`}>
+                    {def?.category || 'Strength'},{' '}
+                    {def?.equipment ? def.equipment.replace(/_/g, ' ') : isBW ? 'bodyweight' : 'barbell'}
+                  </p>
                 </div>
-
-                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-                  <button
-                    onClick={() => {
-                      setPlateCalcInitialWeight(currentSets[0]?.weightKg || 60);
-                      setShowPlateCalculator(true);
-                    }}
-                    className="p-1.5 rounded-lg bg-slate-700/60 hover:bg-slate-700 text-slate-300 text-xs font-semibold flex items-center gap-1"
-                    title="Calculate Plates"
-                  >
-                    <Disc className="w-3.5 h-3.5" /> <span className="hidden sm:inline">Plates</span>
-                  </button>
-
-                  <button
-                    onClick={() => {
-                      setSubstitutingExerciseIndex(exIdx);
-                      setShowExerciseSelector(true);
-                    }}
-                    className="px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-700/60 hover:bg-slate-700 text-slate-300 text-xs font-medium"
-                  >
-                    Swap
-                  </button>
-
-                  <button
-                    onClick={() => handleRemoveExercise(exIdx)}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-950/30 transition-colors"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
+                <Menu
+                  label={`More options for ${ex.exerciseName}`}
+                  icon={<MoreHorizontal className="w-5 h-5" />}
+                  items={[
+                    {
+                      label: 'Swap exercise',
+                      icon: <ArrowLeftRight className="w-4 h-4" />,
+                      onSelect: () => {
+                        setSubstitutingExerciseIndex(exIdx);
+                        setShowExerciseSelector(true);
+                      }
+                    },
+                    ...(isBWCompatible
+                      ? [{
+                          label: isBW ? 'Use outside weight' : 'Use bodyweight',
+                          icon: <PersonStanding className="w-4 h-4" />,
+                          onSelect: () => handleToggleExerciseBodyweight(exIdx)
+                        }]
+                      : []),
+                    {
+                      label: 'Plate calculator',
+                      icon: <Disc className="w-4 h-4" />,
+                      onSelect: () => {
+                        setPlateCalcInitialWeight(currentSets[0]?.weightKg || 60);
+                        setShowPlateCalculator(true);
+                      }
+                    },
+                    {
+                      label: 'Remove exercise',
+                      icon: <Trash2 className="w-4 h-4" />,
+                      danger: true,
+                      onSelect: () => handleRemoveExercise(exIdx)
+                    }
+                  ]}
+                />
               </div>
 
-              {/* Previous History, All-Time PR & Overload Intelligence Banner */}
-              {((prev && prevSets.length > 0) || exercisePR) && (
-                <div className="px-3.5 sm:px-4 py-2 bg-blue-950/30 border-b border-blue-900/40 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  {prev && prevSets.length > 0 ? (
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-slate-400 shrink-0">Previous:</span>
-                      <span className="font-mono text-slate-200 truncate">
-                        {prevSets.map(s => {
+              {(prevDone.length > 0 || exercisePR) && (
+                <div className={`mt-2 px-1 space-y-0.5 text-sm tabular-nums ${muted}`}>
+                  {prevDone.length > 0 && (
+                    <p>
+                      Last time{' '}
+                      <span className="text-slate-900 dark:text-slate-200">
+                        {prevDone.map(s => {
                           const isBWSet = isBW && (s.isBodyweight || s.weightKg === 0);
                           if (isBWSet) {
-                            return s.weightKg > 0 ? `BW+${s.weightKg}kg×${s.reps}` : `BW×${s.reps}`;
+                            return s.weightKg > 0 ? `BW+${s.weightKg}×${s.reps}` : `BW×${s.reps}`;
                           }
-                          return `${s.weightKg}kg×${s.reps}`;
-                        }).join(' | ')}
+                          return `${s.weightKg}×${s.reps}`;
+                        }).join(', ')}
                       </span>
-                    </div>
-                  ) : (
-                    <span className="text-slate-400">All-time best</span>
+                    </p>
                   )}
-
-                  <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+                  <p className="flex flex-wrap gap-x-4">
                     {exercisePR && (
-                      <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-amber-300 font-semibold text-[11px] tabular-nums">
-                        <Trophy className="w-3 h-3 text-amber-400 shrink-0" />
-                        <span>PR: {exercisePR.label}</span>
-                      </div>
+                      <span className={`inline-flex items-center gap-1.5 ${recordText}`} title="Your personal record">
+                        <Trophy className="w-3.5 h-3.5 shrink-0" />
+                        PR {exercisePR.label}
+                      </span>
                     )}
                     {overloadAdvice && overloadAdvice.strategy !== 'maintain_and_consolidate' && (
-                      <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-blue-900/50 border border-blue-500/30 text-blue-300 font-semibold text-[11px] tabular-nums">
-                        <TrendingUp className="w-3 h-3 text-blue-400 shrink-0" />
-                        <span>{overloadAdvice.badge}: {isBW && overloadAdvice.recommendedWeightKg === 0 ? 'BW' : `${overloadAdvice.recommendedWeightKg}kg`} × {overloadAdvice.recommendedReps}</span>
-                      </div>
+                      <span className="inline-flex items-center gap-1.5 text-blue-700 dark:text-blue-400" title={overloadAdvice.badge}>
+                        <TrendingUp className="w-3.5 h-3.5 shrink-0" />
+                        Aim for {isBW && overloadAdvice.recommendedWeightKg === 0 ? 'BW' : `${overloadAdvice.recommendedWeightKg}kg`} × {overloadAdvice.recommendedReps}
+                      </span>
                     )}
-                  </div>
+                  </p>
                 </div>
               )}
 
-              {/* Sets Table */}
-              <div className="p-2.5 sm:p-4 overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead>
-                    <tr className="text-slate-400 uppercase tracking-wider font-semibold border-b border-slate-700/40 text-[10px] sm:text-xs">
-                      <th className="py-2 px-1.5 sm:px-2 w-8 sm:w-10">Set</th>
-                      <th className="py-2 px-1.5 sm:px-2 w-20 sm:w-28">Type</th>
-                      <th className="py-2 px-1.5 sm:px-2 min-w-[105px] sm:min-w-[125px]">
-                        {isBW ? 'Weight (BW / +kg)' : 'Weight (kg)'}
-                      </th>
-                      <th className="py-2 px-1.5 sm:px-2 min-w-[65px]">Reps</th>
-                      <th className="py-2 px-1.5 sm:px-2 text-center w-12">Done</th>
-                      <th className="py-2 px-1 w-6"></th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-700/30">
-                    {(Array.isArray(ex.sets) ? ex.sets : []).map((set, setIdx) => {
-                      const prevSets = Array.isArray(prev?.sets) ? prev.sets : [];
-                      const prevSet = prevSets[setIdx];
-                      const setBW = isBW ? (set.isBodyweight ?? true) : false;
-                      const priorSetsCompleted = (Array.isArray(ex.sets) ? ex.sets.slice(0, setIdx) : []).filter(ps => ps && ps.completed);
-                      const setPRInfo = set.completed
-                        ? checkActiveSetPR(set, ex.exerciseId, ex.exerciseName, previousWorkouts, priorSetsCompleted)
-                        : { isPR: false };
-
-                      return (
-                        <tr
-                          key={set.id || setIdx}
-                          className={`transition-colors ${
-                            set.completed ? 'bg-emerald-950/20' : 'hover:bg-slate-700/20'
-                          }`}
-                        >
-                          <td className="py-2 px-1.5 sm:px-2 font-bold text-slate-300 text-xs">
-                            <div className="flex items-center gap-1">
-                              <span>{set.setNumber}</span>
-                              {setPRInfo.isPR && (
-                                <span
-                                  className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-amber-500/25 text-amber-300 border border-amber-500/40 text-[9px] font-black uppercase tracking-wider animate-pulse shadow-2xs"
-                                  title={setPRInfo.detail || (setPRInfo.prType === 'weight' ? 'Weight PR' : 'Rep PR')}
-                                >
-                                  <Trophy className="w-2.5 h-2.5 text-amber-400 fill-amber-400" />
-                                  PR
-                                </span>
-                              )}
-                            </div>
-                          </td>
-
-                          <td className="py-2 px-1.5 sm:px-2">
-                            <select
-                              value={set.type}
-                              onChange={e => handleUpdateSet(exIdx, setIdx, 'type', e.target.value)}
-                              className="w-full bg-slate-900 border border-slate-700 rounded-lg px-1.5 sm:px-2 py-1 text-slate-300 focus:outline-hidden focus:ring-1 focus:ring-blue-500 font-medium text-[10px] sm:text-[11px]"
-                            >
-                              <option value="normal">Normal</option>
-                              <option value="warmup">Warmup</option>
-                              <option value="drop">Drop</option>
-                              <option value="failure">Failure</option>
-                            </select>
-                          </td>
-
-                          <td className="py-2 px-1.5 sm:px-2">
-                            <div className="relative flex items-center gap-1">
-                              <div className="relative flex-1 min-w-[65px]">
-                                <input
-                                  type="number"
-                                  step="0.5"
-                                  min="0"
-                                  value={
-                                    set.weightKg === 0 || !set.weightKg
-                                      ? ''
-                                      : set.weightKg
-                                  }
-                                  onFocus={e => e.target.select()}
-                                  onChange={e => {
-                                    const raw = e.target.value;
-                                    if (raw === '') {
-                                      handleUpdateSet(
-                                        exIdx,
-                                        setIdx,
-                                        'weightKg',
-                                        0
-                                      );
-                                      return;
-                                    }
-                                    const cleaned = raw.replace(/^0+(?=\d)/, '');
-                                    const val = parseFloat(cleaned);
-                                    handleUpdateSet(
-                                      exIdx,
-                                      setIdx,
-                                      'weightKg',
-                                      isNaN(val) ? 0 : val
-                                    );
-                                  }}
-                                  placeholder={
-                                    setBW
-                                      ? 'BW'
-                                      : (prevSet && prevSet.weightKg > 0 ? `${prevSet.weightKg}` : 'kg')
-                                  }
-                                  className={`w-full ${isBW ? 'pl-2 pr-7' : 'px-2'} py-1 sm:py-1.5 rounded-lg font-mono font-bold text-xs sm:text-sm bg-slate-900 border text-white focus:outline-hidden focus:ring-1 sm:focus:ring-2 focus:ring-blue-500 ${
-                                    set.completed ? 'border-emerald-700' : 'border-slate-700'
-                                  } ${setBW && (set.weightKg === 0 || !set.weightKg) ? 'placeholder:text-emerald-400 placeholder:font-bold' : ''}`}
-                                />
-                                {setBW && (set.weightKg === 0 || !set.weightKg) && (
-                                  <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-extrabold text-emerald-400 uppercase tracking-wider">
-                                    BW
-                                  </span>
-                                )}
-                                {setBW && (set.weightKg ?? 0) > 0 && (
-                                  <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[9px] font-bold text-blue-400 uppercase tracking-wider">
-                                    +KG
-                                  </span>
-                                )}
-                              </div>
-
-                              {/* Quick Bodyweight (BW) selector button per set - ONLY if exercise is bodyweight-compatible */}
-                              {isBW && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const currentlyBW = setBW;
-                                    if (!currentlyBW || (set.weightKg ?? 0) > 0) {
-                                      handleUpdateSetMultiple(exIdx, setIdx, {
-                                        isBodyweight: true,
-                                        weightKg: 0
-                                      });
-                                    } else {
-                                      handleUpdateSetMultiple(exIdx, setIdx, {
-                                        isBodyweight: false,
-                                        weightKg: prevSet?.weightKg && prevSet.weightKg > 0 ? prevSet.weightKg : 20
-                                      });
-                                    }
-                                  }}
-                                  className={`px-1.5 py-1 rounded text-[10px] font-bold transition-all border shrink-0 ${
-                                    setBW && (set.weightKg === 0 || !set.weightKg)
-                                      ? 'bg-emerald-500/25 text-emerald-300 border-emerald-500/50 shadow-xs'
-                                      : setBW && (set.weightKg ?? 0) > 0
-                                      ? 'bg-blue-500/20 text-blue-300 border-blue-500/40 hover:bg-emerald-500/20 hover:text-emerald-300'
-                                      : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-slate-200 hover:bg-slate-700'
-                                  }`}
-                                  title={
-                                    setBW && (set.weightKg === 0 || !set.weightKg)
-                                      ? 'Bodyweight set (0kg added). Click to switch to external weight.'
-                                      : 'Click to select Bodyweight (BW)'
-                                  }
-                                >
-                                  BW
-                                </button>
-                              )}
-                            </div>
-                          </td>
-
-                          <td className="py-2 px-1.5 sm:px-2">
-                            <input
-                              type="number"
-                              min="1"
-                              value={set.reps === 0 || !set.reps ? '' : set.reps}
-                              onFocus={e => e.target.select()}
-                              onChange={e => {
-                                const raw = e.target.value;
-                                if (raw === '') {
-                                  handleUpdateSet(
-                                    exIdx,
-                                    setIdx,
-                                    'reps',
-                                    0
-                                  );
-                                  return;
-                                }
-                                const cleaned = raw.replace(/^0+(?=\d)/, '');
-                                const val = parseInt(cleaned, 10);
-                                handleUpdateSet(
-                                  exIdx,
-                                  setIdx,
-                                  'reps',
-                                  isNaN(val) ? 0 : val
-                                );
-                              }}
-                              placeholder={prevSet && prevSet.reps > 0 ? `${prevSet.reps}` : 'reps'}
-                              className={`w-full px-2 py-1 sm:py-1.5 rounded-lg font-mono font-bold text-xs sm:text-sm bg-slate-900 border text-white focus:outline-hidden focus:ring-1 sm:focus:ring-2 focus:ring-blue-500 ${
-                                set.completed ? 'border-emerald-700' : 'border-slate-700'
-                              }`}
-                            />
-                          </td>
-
-                          <td className="py-2 px-1.5 sm:px-2 text-center">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleUpdateSet(exIdx, setIdx, 'completed', !set.completed)
-                              }
-                              className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl mx-auto flex items-center justify-center transition-all ${
-                                set.completed
-                                  ? 'bg-emerald-500 text-white shadow-md shadow-emerald-950 scale-105'
-                                  : 'bg-slate-700/60 hover:bg-slate-700 text-slate-400'
-                              }`}
-                            >
-                              <Check className="w-3.5 h-3.5 sm:w-4 sm:h-4 stroke-[3]" />
-                            </button>
-                          </td>
-
-                          <td className="py-2 px-0.5 sm:px-1 text-right">
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveSet(exIdx, setIdx)}
-                              className="text-slate-500 hover:text-rose-400 p-1"
-                            >
-                              <Trash2 className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-
-                {/* Add Set Button */}
-                <button
-                  type="button"
-                  onClick={() => handleAddSet(exIdx)}
-                  className="mt-2.5 sm:mt-3 w-full py-1.5 sm:py-2 rounded-xl bg-slate-700/40 hover:bg-slate-700/80 text-slate-300 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors border border-dashed border-slate-700"
-                >
-                  <Plus className="w-3.5 h-3.5" /> Add Set
-                </button>
+              {/* Sets */}
+              <div className="mt-3">
+                <SetRowHeadings isBW={isBW} />
+                <div className="space-y-1.5">
+                  {currentSets.map((set, setIdx) => {
+                    const priorSetsCompleted = currentSets.slice(0, setIdx).filter(ps => ps && ps.completed);
+                    const pr = set.completed
+                      ? checkActiveSetPR(set, ex.exerciseId, ex.exerciseName, previousWorkouts, priorSetsCompleted)
+                      : null;
+                    return (
+                      <SetRow
+                        key={set.id || setIdx}
+                        set={set}
+                        exerciseName={ex.exerciseName}
+                        isBW={isBW}
+                        prevSet={prevSets[setIdx]}
+                        record={pr?.isPR ? pr.detail || (pr.prType === 'weight' ? 'Weight PR' : 'Rep PR') : undefined}
+                        onChange={updates => handleUpdateSet(exIdx, setIdx, updates)}
+                        onRemove={() => handleRemoveSet(exIdx, setIdx)}
+                      />
+                    );
+                  })}
+                </div>
+                <div className="mt-2 flex items-center gap-2">
+                  <button type="button" onClick={() => handleAddSet(exIdx)} className={`${btn.secondary} flex-1`}>
+                    <Plus className="w-4 h-4" /> Add set
+                  </button>
+                  {/* The select lies over its own label, so the whole pill opens it and nothing is cut off */}
+                  <span className="relative inline-flex items-center gap-1.5 min-h-11 px-3 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-sm font-medium whitespace-nowrap text-slate-700 dark:text-slate-300 transition-colors duration-150 has-[select:focus-visible]:ring-2 has-[select:focus-visible]:ring-blue-500">
+                    <Timer className="w-4 h-4" />
+                    Rest {restLabel(restSeconds)}
+                    <ChevronDown className="w-3.5 h-3.5" />
+                    <select
+                      aria-label={`Target rest time for ${ex.exerciseName}`}
+                      value={restSeconds}
+                      onChange={e => handleUpdateExerciseRest(exIdx, parseInt(e.target.value) || 90)}
+                      className={overlaySelect}
+                      title="Rest countdown after each set"
+                    >
+                      {REST_CHOICES.map(sec => (
+                        <option key={sec} value={sec}>Rest {restLabel(sec)}</option>
+                      ))}
+                    </select>
+                  </span>
+                </div>
               </div>
-            </div>
+            </section>
           );
         })}
 
-        {/* Add Exercise Floating / Full Bar */}
         <button
           id="add-exercise-to-workout-btn"
           type="button"
@@ -1716,203 +1290,209 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
             setSubstitutingExerciseIndex(null);
             setShowExerciseSelector(true);
           }}
-          className="w-full py-3.5 sm:py-4 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg shadow-blue-950 transition-all active:scale-[0.99]"
+          className={`${exercises.length === 0 ? btn.primary : btn.secondary} w-full min-h-12`}
         >
-          <Plus className="w-4 h-4 sm:w-5 sm:h-5" /> Add Exercise to Workout
+          <Plus className="w-5 h-5" /> Add exercise
         </button>
 
-        {/* Workout Notes */}
-        <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-800/60 border border-slate-700/60">
-          <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-            Session Notes & Reflections
-          </label>
+        <div className="pt-2">
+          <label htmlFor="workout-notes" className={`${label} px-1`}>Notes</label>
           <textarea
-            rows={2}
+            id="workout-notes"
+            rows={3}
             value={workoutNotes}
             onChange={e => setWorkoutNotes(e.target.value)}
-            placeholder="E.g. Felt great on bench, left shoulder fully stable, pushed squats to top of rep range."
-            className="w-full p-2.5 sm:p-3 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+            placeholder="How it felt, what to change next time"
+            className={`${field} py-2.5 leading-relaxed [field-sizing:content] min-h-24 max-h-72`}
           />
         </div>
 
-        {/* Cancel / Discard */}
-        <div className="flex justify-center pt-6 pb-2">
-          <button
-            type="button"
-            onClick={() => setShowDiscardConfirmModal(true)}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 hover:text-rose-300 border border-rose-500/30 hover:border-rose-500/50 text-xs font-semibold transition-all shadow-xs active:scale-95 cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5 text-rose-400" />
-            <span>Cancel and Discard Workout</span>
+        <div className="flex justify-center pt-2">
+          <button type="button" onClick={() => setDiscardQuestion('asked')} className={btn.dangerQuiet}>
+            Discard workout
           </button>
         </div>
       </main>
 
-      {/* Date & Time Picker Modal */}
-      {showDatePickerModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="relative w-full max-w-sm bg-slate-900 rounded-3xl p-5 sm:p-6 border border-slate-800 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-white flex items-center gap-2">
-                <Calendar className="w-4 h-4 text-blue-400" /> Workout Date & Time
-              </h3>
-              <button
-                onClick={() => setShowDatePickerModal(false)}
-                className="text-slate-400 hover:text-white p-1"
-              >
-                <X className="w-5 h-5" />
+      {/* Rest countdown: at the bottom, where a thumb reaches it between sets */}
+      {restIsOn && (
+        <div
+          className="sticky bottom-0 z-30 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-700 px-3 sm:px-6 -mb-[var(--safe-area-bottom)] pb-[max(0.5rem,var(--safe-area-bottom))] shadow-[0_-8px_24px_rgb(2_6_23/0.18)]"
+          role="group"
+          aria-label="Rest timer"
+        >
+          <div className="max-w-3xl mx-auto">
+            <div className="h-1 -mx-3 sm:mx-0 bg-slate-200 dark:bg-slate-800 overflow-hidden" aria-hidden="true">
+              <div
+                className={`h-full origin-left transition-transform duration-250 ease-linear ${restCompletedNotice ? 'bg-emerald-500' : 'bg-blue-600'}`}
+                style={{
+                  transform: `scaleX(${restCompletedNotice ? 1 : Math.min(1, (restTimerSeconds || 0) / Math.max(1, restTimerTotal))})`
+                }}
+              />
+            </div>
+            <div className="flex items-center gap-1 sm:gap-2 pt-2">
+              {restCompletedNotice ? (
+                <p role="status" className="flex-1 min-w-0 flex items-center gap-2 pl-1 text-sm font-semibold text-emerald-700 dark:text-emerald-400">
+                  <Check className="w-5 h-5 shrink-0" />
+                  Rest over, next set
+                </p>
+              ) : (
+                <>
+                  <button
+                    onClick={toggleRestPause}
+                    className={`${iconBtn} w-11 h-11`}
+                    title={isRestPaused ? 'Resume rest countdown' : 'Pause rest countdown'}
+                    aria-label={isRestPaused ? 'Resume rest countdown' : 'Pause rest countdown'}
+                  >
+                    {isRestPaused ? <Play className="w-5 h-5 fill-current" /> : <Pause className="w-5 h-5" />}
+                  </button>
+                  <p className="flex-1 min-w-0 leading-none">
+                    <span className="text-2xl font-bold tabular-nums">{formatTime(restTimerSeconds || 0)}</span>
+                    <span className={`ml-2 text-sm ${muted}`}>{isRestPaused ? 'Paused' : 'Rest'}</span>
+                  </p>
+                </>
+              )}
+              <button onClick={() => addRestSeconds(30)} className={`${btn.secondary} px-3`} title="Add 30 seconds">
+                +30s
+              </button>
+              <button onClick={dismissRestTimer} className={`${btn.quiet} min-h-11`} title="Dismiss rest countdown">
+                {restCompletedNotice ? 'Close' : 'Skip'}
               </button>
             </div>
-
-            <p className="text-xs text-slate-400">
-              Default is current time. You can backdate or change this to when the workout actually took place.
-            </p>
-
-            <div className="space-y-3">
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                  Specify Date & Start Time
-                </label>
-                <input
-                  type="datetime-local"
-                  value={workoutDateTime}
-                  onChange={e => setWorkoutDateTime(e.target.value)}
-                  className="w-full p-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-xs font-semibold focus:outline-hidden focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-
-              {/* Quick Preset Buttons */}
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setWorkoutDateTime(toDateTimeLocal(new Date()))}
-                  className="flex-1 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium border border-slate-700"
-                >
-                  Now
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
-                    setWorkoutDateTime(toDateTimeLocal(yesterday));
-                  }}
-                  className="flex-1 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium border border-slate-700"
-                >
-                  Yesterday
-                </button>
-              </div>
+            <div className="mt-1.5 grid grid-cols-6 gap-1">
+              {REST_CHOICES.map(sec => {
+                const on = restTimerTotal === sec && !restCompletedNotice;
+                return (
+                  <button
+                    key={sec}
+                    onClick={() => startRestTimer(sec)}
+                    aria-pressed={on}
+                    className={`min-h-10 rounded-lg text-sm font-medium tabular-nums transition-colors duration-150 cursor-pointer ${
+                      on
+                        ? 'bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-400'
+                        : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
+                    }`}
+                    title={`Start a rest of ${sec >= 120 ? `${sec / 60} minutes` : `${sec} seconds`}`}
+                  >
+                    {restLabel(sec)}
+                  </button>
+                );
+              })}
             </div>
-
-            <button
-              onClick={() => setShowDatePickerModal(false)}
-              className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs shadow-xs"
-            >
-              Confirm Date
-            </button>
           </div>
         </div>
       )}
 
-      {/* Finish Workout Summary Modal */}
+      {showDatePickerModal && (
+        <Modal
+          title="Date and time"
+          description="Change this if you are logging a workout you did earlier."
+          size="sm"
+          dismissible
+          onClose={() => setShowDatePickerModal(false)}
+          footer={
+            <button onClick={() => setShowDatePickerModal(false)} className={`${btn.primary} w-full`}>
+              Done
+            </button>
+          }
+        >
+          <label htmlFor="workout-datetime" className={label}>Started at</label>
+          <input
+            id="workout-datetime"
+            type="datetime-local"
+            value={workoutDateTime}
+            onChange={e => setWorkoutDateTime(e.target.value)}
+            className={field}
+          />
+          <div className="mt-3 flex gap-2">
+            <button type="button" onClick={() => setWorkoutDateTime(toDateTimeLocal(new Date()))} className={`${btn.secondary} flex-1`}>
+              Now
+            </button>
+            <button
+              type="button"
+              onClick={() => setWorkoutDateTime(toDateTimeLocal(new Date(Date.now() - 24 * 60 * 60 * 1000)))}
+              className={`${btn.secondary} flex-1`}
+            >
+              Yesterday
+            </button>
+          </div>
+        </Modal>
+      )}
+
       {showFinishModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="relative w-full max-w-md bg-slate-900 rounded-3xl p-5 sm:p-6 border border-slate-800 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                <Check className="w-5 h-5 text-emerald-400" /> Finish Workout Session
-              </h3>
-              <button
-                onClick={() => {
-                  if (!isSavingWorkout) setShowFinishModal(false);
-                }}
-                disabled={isSavingWorkout}
-                className="text-slate-400 hover:text-white p-1 disabled:opacity-40"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Overview Stats Card */}
-            <div className="p-4 rounded-2xl bg-slate-800/70 border border-slate-700/60 space-y-3">
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-400">Workout Name</span>
-                  {exercises.length > 0 && (
-                    <button
-                      type="button"
-                      disabled={isSavingWorkout}
-                      onClick={() => {
-                        const suggested = suggestWorkoutName(exercises, previousWorkouts, EXERCISES_MAP);
-                        setWorkoutName(suggested);
-                      }}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-400 hover:text-blue-300 disabled:opacity-40 cursor-pointer"
-                      title="Suggest name from your previous workout plan"
-                    >
-                      <Sparkles className="w-3 h-3" />
-                      Auto-name
-                    </button>
-                  )}
-                </div>
-                <input
-                  type="text"
-                  value={workoutName}
-                  disabled={isSavingWorkout}
-                  onChange={e => setWorkoutName(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-900/90 border border-slate-700 focus:border-blue-500 focus:outline-hidden text-sm font-bold text-white"
-                  placeholder="e.g. Arms, Chest & Back, Upper anterior"
-                />
-              </div>
-              <div className="flex justify-between items-center text-xs">
-                <span className="text-slate-400">Date & Time:</span>
-                <span className="font-bold text-blue-400">
-                  {parsedDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })} at {parsedDate.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
-                </span>
-              </div>
-              <div className="flex justify-between items-center text-xs">
-                <span className="text-slate-400">Total Volume:</span>
-                <span className="font-bold text-emerald-400">{stats.volume.toLocaleString()} kg</span>
-              </div>
-              <div className="flex justify-between items-center text-xs">
-                <span className="text-slate-400">Completed Sets:</span>
-                <span className="font-bold text-white">{stats.completedSets} sets</span>
-              </div>
-            </div>
-
-            {saveError && (
-              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs font-medium">
-                {saveError}
-              </div>
-            )}
-
-            <div className="flex gap-2 pt-2">
-              <button
-                onClick={() => setShowFinishModal(false)}
-                disabled={isSavingWorkout}
-                className="flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                Keep Lifting
+        <Modal
+          title="Finish workout"
+          dismissible
+          closeDisabled={isSavingWorkout}
+          onClose={() => setShowFinishModal(false)}
+          footer={
+            <div className="flex gap-2">
+              <button onClick={() => setShowFinishModal(false)} disabled={isSavingWorkout} className={`${btn.secondary} flex-1`}>
+                Keep training
               </button>
               <button
                 id="confirm-finish-workout-btn"
                 onClick={handleCompleteWorkout}
                 disabled={isSavingWorkout}
-                className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:bg-emerald-700/80 disabled:cursor-not-allowed text-white font-bold text-xs shadow-md shadow-emerald-950 transition-all active:scale-[0.98] flex items-center justify-center gap-1.5"
+                className={`${btn.primary} flex-1`}
               >
                 {isSavingWorkout ? (
                   <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <Loader2 className="w-4 h-4 animate-spin" />
                     Saving...
                   </>
                 ) : (
-                  'Save & Log Session'
+                  'Save workout'
                 )}
               </button>
             </div>
+          }
+        >
+          <label htmlFor="finish-workout-name" className={label}>Name</label>
+          <div className="flex gap-2">
+            <input
+              id="finish-workout-name"
+              type="text"
+              value={workoutName}
+              disabled={isSavingWorkout}
+              onChange={e => setWorkoutName(e.target.value)}
+              className={field}
+              placeholder="For example, chest and back"
+            />
+            {exercises.length > 0 && (
+              <button
+                type="button"
+                disabled={isSavingWorkout}
+                onClick={() => setWorkoutName(suggestWorkoutName(exercises, previousWorkouts, EXERCISES_MAP))}
+                className={btn.secondary}
+                title="Name it after the muscles you trained"
+              >
+                Suggest
+              </button>
+            )}
           </div>
-        </div>
+
+          <dl className="mt-4 divide-y divide-slate-200 dark:divide-slate-800 text-sm">
+            {[
+              ['Date', dateLabel],
+              ['Sets done', String(stats.completedSets)],
+              ['Weight lifted', `${stats.volume.toLocaleString()} kg`]
+            ].map(([name, value]) => (
+              <div key={name} className="flex justify-between gap-4 py-2.5">
+                <dt className={muted}>{name}</dt>
+                <dd className="font-semibold tabular-nums text-right">{value}</dd>
+              </div>
+            ))}
+          </dl>
+
+          {saveError && (
+            <p role="alert" className="mt-3 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-800 dark:text-rose-200 text-sm">
+              {saveError}
+            </p>
+          )}
+        </Modal>
       )}
 
-      {/* Exercise Selector Modal */}
       {showExerciseSelector && (
         <ExerciseSelectorModal
           onSelect={handleAddExercise}
@@ -1920,13 +1500,12 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
             setShowExerciseSelector(false);
             setSubstitutingExerciseIndex(null);
           }}
-          title={substitutingExerciseIndex !== null ? 'Substitute Exercise' : 'Add Exercise'}
+          title={substitutingExerciseIndex !== null ? 'Swap exercise' : 'Add exercise'}
           previousWorkouts={previousWorkouts}
           currentWorkoutId={workoutIdRef.current}
         />
       )}
 
-      {/* Plate Calculator Modal */}
       {showPlateCalculator && (
         <PlateCalculatorModal
           initialWeight={plateCalcInitialWeight}
@@ -1935,44 +1514,33 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
         />
       )}
 
-      {/* Discard Workout Confirmation Modal */}
-      {showDiscardConfirmModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="relative w-full max-w-sm bg-slate-900 rounded-3xl p-5 sm:p-6 border border-slate-800 shadow-2xl space-y-4">
-            <div className="flex items-center gap-3 text-rose-400">
-              <div className="p-2.5 rounded-2xl bg-rose-500/10 border border-rose-500/20">
-                <AlertCircle className="w-5 h-5 text-rose-400" />
-              </div>
-              <div>
-                <h3 className="text-base font-bold text-white">Discard Workout?</h3>
-                <p className="text-xs text-slate-400">This action cannot be undone.</p>
-              </div>
-            </div>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Are you sure you want to discard this workout? All logged sets, reps, and elapsed workout time will be permanently cleared.
-            </p>
-            <div className="flex gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowDiscardConfirmModal(false)}
-                className="flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition-colors"
-              >
-                Keep Lifting
+      {discardQuestion && (
+        <Modal
+          title={`Discard ${workoutName.trim() || 'this workout'}?`}
+          description={`${discardQuestion === 'empty' ? 'Nothing would be left in this workout. ' : ''}Its sets, reps and time are deleted. This can't be undone.`}
+          size="sm"
+          role="alertdialog"
+          dismissible
+          onClose={() => setDiscardQuestion(null)}
+          footer={
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setDiscardQuestion(null)} className={`${btn.secondary} flex-1`}>
+                Keep training
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  setShowDiscardConfirmModal(false);
+                  setDiscardQuestion(null);
                   clearActiveWorkoutSession(ownerId, workoutIdRef.current);
                   onCancelWorkout();
                 }}
-                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-lg shadow-rose-950 transition-colors"
+                className={`${btn.danger} flex-1`}
               >
-                Discard Workout
+                Discard workout
               </button>
             </div>
-          </div>
-        </div>
+          }
+        />
       )}
     </div>
   );

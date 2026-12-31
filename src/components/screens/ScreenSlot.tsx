@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { X } from 'lucide-react';
+import { Modal } from '../ui/Modal';
+import { btn } from '../ui/styles';
 import { Screen } from './screenLoader';
 
 interface ScreenSlotProps<C> {
@@ -38,31 +39,26 @@ export function ScreenSlot<C>({ screen, children, loading = null, onFailed, onCl
   if (component) return <>{children(component)}</>;
   if (trying && !triedByHand) return <>{loading}</>;
 
-  const message = (
-    <div role="alert" className="w-full max-w-md mx-auto p-4 rounded-2xl bg-amber-50 dark:bg-amber-950 border border-amber-200 dark:border-amber-900/50 text-xs text-amber-800 dark:text-amber-200 space-y-3">
-      <div className="flex items-start justify-between gap-3">
-        <span>
-          This page couldn't load. Check your connection and try again.
-          {triedByHand && ' If it keeps happening, reload the app.'}
-        </span>
-        {onClose && (
-          <button onClick={onClose} className="shrink-0 font-bold" aria-label="Close">
-            <X className="w-4 h-4" />
-          </button>
-        )}
-      </div>
-      <button
-        onClick={() => load(true)}
-        disabled={trying}
-        className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs transition-all disabled:opacity-60"
-      >
-        {trying ? 'Trying...' : 'Try again'}
-      </button>
-    </div>
+  const text = `Check your connection and try again.${triedByHand ? ' If it keeps happening, reload the app.' : ''}`;
+  const tryAgain = (
+    <button onClick={() => load(true)} disabled={trying} className={btn.primary}>
+      {trying ? 'Trying...' : 'Try again'}
+    </button>
   );
   return onClose ? (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">{message}</div>
+    <Modal
+      title="This page couldn't load"
+      description={text}
+      role="alertdialog"
+      size="sm"
+      onClose={onClose}
+      footer={<div className="flex justify-end">{tryAgain}</div>}
+    />
   ) : (
-    <div className="py-16">{message}</div>
+    <div role="alert" className="max-w-sm mx-auto px-4 py-16 text-center">
+      <p className="text-base font-semibold">This page couldn't load</p>
+      <p className="mt-1 mb-4 text-sm text-slate-600 dark:text-slate-400">{text}</p>
+      {tryAgain}
+    </div>
   );
 }
