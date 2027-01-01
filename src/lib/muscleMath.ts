@@ -10,6 +10,8 @@ import {
   AIWorkoutPlan,
   UserProfile
 } from '../types';
+import { goalLabel, daysAWeek } from './profileChoices';
+import { countsAsTraining, isSetDone, setsOf } from './workoutCounts';
 
 export const MUSCLE_CATALOG: Record<MuscleId, MuscleInfo> = {
   chest_upper: {
@@ -198,103 +200,6 @@ export function calculateEstimated1RM(weightKg: number, reps: number): number {
   if (reps === 1) return weightKg;
   const e1rm = weightKg * (1 + reps / 30);
   return Math.round(e1rm * 10) / 10;
-}
-
-/**
- * Progressive Overload Evaluator
- * Evaluates previous performance and target parameters to give grounded, actionable targets.
- */
-export function calculateProgressiveOverload(
-  previousSets: Array<{ weightKg: number; reps: number }>,
-  targetRepRange: { min: number; max: number } = { min: 8, max: 10 }
-): {
-  recommendedWeightKg: number;
-  recommendedReps: number;
-  strategy: 'increase_weight' | 'increase_reps' | 'maintain_and_consolidate' | 'deload_or_form';
-  message: string;
-  badge: string;
-} {
-  if (!previousSets || previousSets.length === 0) {
-    return {
-      recommendedWeightKg: 0,
-      recommendedReps: targetRepRange.min,
-      strategy: 'maintain_and_consolidate',
-      message: 'Establish a baseline with solid form and controlled tempo.',
-      badge: 'Baseline'
-    };
-  }
-
-  const completedWorkingSets = previousSets.filter(s => s.reps > 0 && s.weightKg > 0);
-  const completedBWWorkingSets = previousSets.filter(s => s.reps > 0 && (s.weightKg === 0 || !s.weightKg));
-
-  if (completedWorkingSets.length === 0) {
-    if (completedBWWorkingSets.length > 0) {
-      const allHitTopReps = completedBWWorkingSets.every(s => s.reps >= targetRepRange.max);
-      if (allHitTopReps) {
-        return {
-          recommendedWeightKg: 2.5,
-          recommendedReps: targetRepRange.min,
-          strategy: 'increase_weight',
-          message: `Outstanding! You hit ${targetRepRange.max} reps across all bodyweight sets. Advance with a +2.5kg dip belt or push for ${targetRepRange.max + 2} bodyweight reps.`,
-          badge: '+2.5kg / +2 Reps'
-        };
-      }
-      const maxRepsHit = Math.max(...completedBWWorkingSets.map(s => s.reps));
-      return {
-        recommendedWeightKg: 0,
-        recommendedReps: Math.min(targetRepRange.max, maxRepsHit + 1),
-        strategy: 'increase_reps',
-        message: `Bodyweight baseline established! Keep strict form and aim for +1 rep per set (target: ${Math.min(targetRepRange.max, maxRepsHit + 1)} reps).`,
-        badge: '+1 Rep Target'
-      };
-    }
-    return {
-      recommendedWeightKg: previousSets[0]?.weightKg || 0,
-      recommendedReps: targetRepRange.min,
-      strategy: 'maintain_and_consolidate',
-      message: 'Set initial working weight with good form.',
-      badge: 'Target'
-    };
-  }
-
-  const avgWeight =
-    completedWorkingSets.reduce((sum, s) => sum + s.weightKg, 0) / completedWorkingSets.length;
-  const allHitTopReps = completedWorkingSets.every(s => s.reps >= targetRepRange.max);
-
-  if (allHitTopReps) {
-    const bump = avgWeight >= 70 ? 2.5 : 1.25;
-    const nextWeight = Math.round((avgWeight + bump) * 2) / 2;
-    return {
-      recommendedWeightKg: nextWeight,
-      recommendedReps: targetRepRange.min,
-      strategy: 'increase_weight',
-      message: `You completed all sets at ${targetRepRange.max} reps! Advance weight by +${bump}kg and aim for ${targetRepRange.min} reps.`,
-      badge: `+${bump}kg Target`
-    };
-  }
-
-  const minRepsHit = completedWorkingSets.every(s => s.reps >= targetRepRange.min);
-  if (minRepsHit) {
-    const targetReps = Math.min(
-      targetRepRange.max,
-      Math.max(...completedWorkingSets.map(s => s.reps)) + 1
-    );
-    return {
-      recommendedWeightKg: Math.round(avgWeight * 2) / 2,
-      recommendedReps: targetReps,
-      strategy: 'increase_reps',
-      message: `Weight is dialed in. Keep ${Math.round(avgWeight)}kg and aim for +1 rep per set (target: ${targetReps} reps).`,
-      badge: '+1 Rep Target'
-    };
-  }
-
-  return {
-    recommendedWeightKg: Math.round(avgWeight * 2) / 2,
-    recommendedReps: targetRepRange.min,
-    strategy: 'maintain_and_consolidate',
-    message: `PR build at ${Math.round(avgWeight)}kg. Focus on clean tempo and reaching full ${targetRepRange.min} reps before adding load.`,
-    badge: 'PR'
-  };
 }
 
 /**
@@ -638,6 +543,26 @@ export function calculateMuscleExposures(
 }
 
 /**
+ * "Still recovering: triceps at 40%, chest and lats at 70%.", or '' when all are at 100%. Only then
+ * may a suggestion call itself recovered. The percentages are the ones on the body map.
+ */
+export function stillRecovering(
+  muscles: MuscleId[],
+  musclesData: Partial<Record<MuscleId, MuscleExposureData>>
+): string {
+  const byLevel = new Map<number, Set<string>>();
+  for (const id of muscles || []) {
+    const level = getRecoveryPercentage(musclesData?.[id]);
+    if (level < 100) byLevel.set(level, (byLevel.get(level) || new Set<string>()).add(getMuscleBroName(id).toLowerCase()));
+  }
+  const parts = [...byLevel].sort(([a], [b]) => a - b).map(([level, names]) => {
+    const list = [...names];
+    return `${list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}` : list[0]} at ${level}%`;
+  });
+  return parts.length ? `Still recovering: ${parts.join(', ')}.` : '';
+}
+
+/**
  * Builds the comprehensive Training Radar insight & today's training opportunities.
  */
 export function buildTrainingRadar(
@@ -679,7 +604,7 @@ export function buildTrainingRadar(
     return d >= sevenDaysAgo;
   });
 
-  const weeklyWorkoutsCount = recentWorkouts.length;
+  const weeklyWorkoutsCount = recentWorkouts.filter(countsAsTraining).length;
   const weeklyVolumeKg = recentWorkouts.reduce((sum, w) => sum + (w.totalVolumeKg || 0), 0);
   const weeklyTotalSets = recentWorkouts.reduce((sum, w) => sum + (w.totalSets || 0), 0);
 
@@ -691,16 +616,10 @@ export function buildTrainingRadar(
 
   for (const w of recentWorkouts) {
     for (const ex of (w.exercises || [])) {
-      const def = exercisesMap[ex.exerciseId];
+      const def = exercisesMap[ex?.exerciseId];
       if (!def) continue;
-      const rawSets = Array.isArray(ex?.sets)
-        ? ex.sets
-        : (ex?.sets && typeof ex.sets === 'object'
-          ? Object.values(ex.sets)
-          : (typeof ex?.sets === 'number'
-            ? Array.from({ length: ex.sets }).map(() => ({ completed: true }))
-            : []));
-      const count = (rawSets as any[]).filter(s => s && s.completed).length;
+      // The same sets as in the totals
+      const count = setsOf(ex).filter(s => isSetDone(s) && s.type !== 'warmup').length;
       if (def.movementPattern.startsWith('push')) pushSets += count;
       if (def.movementPattern.startsWith('pull')) pullSets += count;
       if (['squat', 'hinge', 'lunge'].includes(def.movementPattern)) legSets += count;
@@ -747,7 +666,7 @@ export function buildTrainingRadar(
 
   // Determine Today's Prime Target based on sports-science recovery and split balance
   let suggestedFocusMuscles: MuscleId[] = [];
-  let suggestedTitle = 'Full Body Hypertrophy';
+  let suggestedTitle = 'Full Body';
   let suggestedRationale = 'Balanced stimulus across prime movement patterns.';
   let estDuration = 50;
 
@@ -810,7 +729,7 @@ export function buildTrainingRadar(
 
       const untrainedNames = allCleanUntrained.map(m => MUSCLE_CATALOG[m]?.name || m).slice(0, 3).join(', ');
       suggestedTitle = `Prime Target: Untrained ${allCleanUntrained.length === 1 ? MUSCLE_CATALOG[allCleanUntrained[0]]?.name || 'Muscles' : 'Gaps'} & ${companionPillar?.name || 'Recovery'}`;
-      suggestedRationale = `The highlighted muscles (${untrainedNames}) have 0 recorded sets in your training history. Today's session prioritizes them alongside your fully rested ${companionPillar?.name || 'movement patterns'} to eliminate structural weak points.`;
+      suggestedRationale = `The highlighted muscles (${untrainedNames}) have 0 recorded sets in your training history. Today's session prioritizes them alongside your ${companionPillar?.name || 'other muscles'} to eliminate structural weak points.`;
       estDuration = 45;
     }
   } else {
@@ -820,14 +739,14 @@ export function buildTrainingRadar(
         id: 'legs',
         name: 'Lower Body',
         allMuscles: ['quadriceps', 'hamstrings', 'gluteus', 'calves', 'adductors'] as MuscleId[],
-        title: 'Lower Body Quad & Posterior Hypertrophy',
+        title: 'Lower Body Quad & Posterior',
         duration: 55
       },
       {
         id: 'shoulders_arms',
         name: 'Shoulders & Arms',
         allMuscles: ['lateral_deltoid', 'posterior_deltoid', 'biceps', 'triceps', 'forearms'] as MuscleId[],
-        title: 'Shoulders & Arms Hypertrophy (Delts & Arms Blast)',
+        title: 'Shoulders & Arms',
         duration: 50
       },
       {
@@ -886,7 +805,9 @@ export function buildTrainingRadar(
 
       suggestedFocusMuscles = selected.cleanMuscles;
       suggestedTitle = selected.pillar.title;
-      suggestedRationale = `${selected.pillar.name} was last trained ${daysText} and is fully recovered. Prime opportunity for progressive overload while your recently trained muscle groups supercompensate.`;
+      suggestedRationale = stillRecovering(selected.cleanMuscles, exposures)
+        ? `${selected.pillar.name} was last trained ${daysText}, longer ago than the rest.`
+        : `${selected.pillar.name} was last trained ${daysText} and is fully recovered. Prime opportunity for progressive overload while your recently trained muscle groups supercompensate.`;
       estDuration = selected.pillar.duration;
     } else {
       // All 3 compound pillars have recent training fatigue. Look for non-fatigued secondary muscles (e.g. core, calves, arms)
@@ -907,14 +828,16 @@ export function buildTrainingRadar(
 
   // HARD INVARIANT SANITIZATION: ABSOLUTELY ZERO RED MUSCLES ALLOWED IN PRIME TARGET
   suggestedFocusMuscles = suggestedFocusMuscles.filter(mId => !isRedFatigued(mId));
+  suggestedRationale = [suggestedRationale, stillRecovering(suggestedFocusMuscles, exposures)].filter(Boolean).join(' ');
 
   // --- STREAK & CONSISTENCY CALCULATION WITH REST DAY FREEZE ---
   const today = new Date();
   today.setHours(0, 0, 0, 0);
 
-  // Set of all distinct training dates formatted YYYY-MM-DD
+  // Set of all distinct training dates formatted YYYY-MM-DD. A workout with nothing done is no training.
   const trainedDatesSet = new Set<string>();
   for (const w of workouts) {
+    if (!countsAsTraining(w)) continue;
     const raw = w.completedAt || w.startedAt;
     if (!raw) continue;
     const d = new Date(raw);
@@ -1500,27 +1423,7 @@ function pickVariant<T>(options: T[], seedStr: string): T {
   return options[hashSeed(seedStr) % options.length];
 }
 
-function formatGoalName(goal?: UserProfile['primaryGoal']): string {
-  switch (goal) {
-    case 'strength':
-      return 'Strength';
-    case 'endurance':
-      return 'Endurance';
-    case 'recomposition':
-      return 'Fat loss and muscle';
-    case 'general_fitness':
-      return 'General fitness';
-    case 'hypertrophy':
-    default:
-      return 'Muscle growth';
-  }
-}
-
-function estimateSet1RM(weightKg: number, reps: number): number {
-  if (weightKg <= 0 || reps <= 0) return 0;
-  if (reps === 1) return Math.round(weightKg * 10) / 10;
-  return Math.round((weightKg * (36 / (37 - Math.min(35, reps)))) * 10) / 10;
-}
+const countOf = (n: number, word: string): string => `${n} ${n === 1 ? word : `${word}s`}`;
 
 /**
  * Generates a deeply personalized, non-repetitive AI Coach insight tailored to the athlete's
@@ -1543,9 +1446,10 @@ export function generateCoachInsight(
   const firstName = athleteName.split(' ')[0];
   const athleteAge = calculateAthleteAge(userProfile?.birthday);
   const isBirthday = isAthleteBirthdayToday(userProfile?.birthday);
-  const unit = userProfile?.preferredUnit || userProfile?.weightUnit || 'kg';
+  // Everything is stored and shown in kg. Some older profiles still hold 'lbs', which is ignored.
+  const unit = 'kg';
   const goal = userProfile?.primaryGoal || 'hypertrophy';
-  const goalName = formatGoalName(goal);
+  const goalName = goalLabel(goal);
   const experience = userProfile?.experienceLevel || 'intermediate';
   const weeklyTarget = userProfile?.trainingDaysPerWeek || 4;
   const weeklyCount = radar.weeklyWorkoutsCount || 0;
@@ -1559,7 +1463,7 @@ export function generateCoachInsight(
         ? 'how your heavy lifts grow'
         : goal === 'endurance'
         ? 'how many reps you can keep up'
-        : goal === 'recomposition'
+        : goal === 'recomposition' || (goal as string) === 'recomp'
         ? 'your hard sets and steady weekly training'
         : 'your hard sets each week';
 
@@ -1568,11 +1472,11 @@ export function generateCoachInsight(
       badge: `Goal: ${goalName}`,
       badgeType: 'emerald',
       title: `Ready for your first workout, ${firstName}?`,
-      summary: `Your plan is ${weeklyTarget} days a week${athleteAge ? `, with recovery estimates for age ${athleteAge}` : ''}. Log your first workout and I can start tracking ${goalCue} and your records.`,
+      summary: `Your plan is ${daysAWeek(weeklyTarget)}${athleteAge ? `, with recovery estimates for age ${athleteAge}` : ''}. Log your first workout and I can start tracking ${goalCue} and your records.`,
       actionItem: `Start with ${radar.suggestedFocusToday.title}, about ${radar.suggestedFocusToday.estimatedDurationMinutes} min, to get your starting numbers.`,
       statsPills: [
         { label: 'Goal', value: goalName },
-        { label: 'Schedule', value: `${weeklyTarget} days a week` },
+        { label: 'Schedule', value: daysAWeek(weeklyTarget) },
         { label: 'Start with', value: radar.suggestedFocusToday.title.split(' ')[0] }
       ]
     };
@@ -1600,8 +1504,8 @@ export function generateCoachInsight(
       `Another year stronger, ${firstName}!`
     ];
     const birthdaySummaries = [
-      `So far you have logged ${sortedWorkouts.length} workouts and lifted ${tonnageDisplay}${topPR ? `, with a best of ${topPR.maxWeightKg} ${unit} on ${topPR.exerciseName}` : ''}. Enjoy today however you like!`,
-      `Have a great day, ${firstName}! You have logged ${sortedWorkouts.length} workouts${streakDays > 0 ? ` and have a ${streakDays}-day streak` : ''}. Do some lifts you enjoy, or take the day off.`
+      `So far you have logged ${countOf(sortedWorkouts.length, 'workout')} and lifted ${tonnageDisplay}${topPR ? `, with a best of ${topPR.maxWeightKg} ${unit} on ${topPR.exerciseName}` : ''}. Enjoy today however you like!`,
+      `Have a great day, ${firstName}! You have logged ${countOf(sortedWorkouts.length, 'workout')}${streakDays > 0 ? ` and have a ${streakDays}-day streak` : ''}. Do some lifts you enjoy, or take the day off.`
     ];
 
     return {
@@ -1637,7 +1541,7 @@ export function generateCoachInsight(
   const neglectedNames = radar.neglectedMuscles.slice(0, 2).map(m => getMuscleBroName(m.muscleId));
   const lastVolKg = Math.round(Number(lastWorkout.totalVolumeKg) || 0);
   const lastDurationMin = Math.max(1, Math.round((lastWorkout.durationSeconds || 0) / 60));
-  const lastSets = lastWorkout.totalSets || (lastWorkout.exercises || []).reduce((acc, ex) => acc + (ex.sets?.filter(s => s.completed)?.length || 0), 0);
+  const lastSets = lastWorkout.totalSets || (lastWorkout.exercises || []).reduce((acc, ex) => acc + setsOf(ex).filter(s => s.completed).length, 0);
 
   const volDiffPct =
     avgPriorVolumeKg > 0 && lastVolKg > 0
@@ -1647,7 +1551,7 @@ export function generateCoachInsight(
   // Helper: check whether a workout had any PR
   const workoutHasPR = (w: Workout): boolean => {
     if (personalRecords.some(p => p.workoutId === w.id)) return true;
-    return (w.exercises || []).some(ex => (ex.sets || []).some(s => s && s.completed && s.isPR));
+    return (w.exercises || []).some(ex => setsOf(ex).some(s => s.completed && s.isPR));
   };
 
   // Count consecutive recent workouts with a PR
@@ -1679,13 +1583,13 @@ export function generateCoachInsight(
       const w = sortedWorkouts[i];
       for (const ex of w.exercises || []) {
         if (ex.exerciseId !== exerciseId && ex.exerciseName !== exerciseName) continue;
-        for (const s of ex.sets || []) {
-          if (!s || !s.completed || s.type === 'warmup') continue;
+        for (const s of setsOf(ex)) {
+          if (!s.completed || s.type === 'warmup') continue;
           const wt = Number(s.weightKg) || 0;
           const rp = Number(s.reps) || 0;
           if (wt > prevWeight) prevWeight = wt;
           if (rp > prevRepsAtSame && wt > 0) prevRepsAtSame = rp;
-          const est = estimateSet1RM(wt, rp);
+          const est = calculateEstimated1RM(wt, rp);
           if (est > prev1RM) prev1RM = est;
         }
       }
@@ -1700,7 +1604,7 @@ export function generateCoachInsight(
   for (const pr of personalRecords) {
     if (pr.workoutId === lastWorkout.id) {
       const prev = findPreviousBest(pr.exerciseId, pr.exerciseName);
-      const e1rm = pr.estimated1RMKg || estimateSet1RM(pr.maxWeightKg, pr.maxReps);
+      const e1rm = pr.estimated1RMKg || calculateEstimated1RM(pr.maxWeightKg, pr.maxReps);
       prMap.set(pr.exerciseId || pr.exerciseName, {
         exerciseId: pr.exerciseId,
         exerciseName: pr.exerciseName,
@@ -1716,11 +1620,11 @@ export function generateCoachInsight(
 
   if (prMap.size === 0 && Array.isArray(lastWorkout.exercises)) {
     for (const ex of lastWorkout.exercises) {
-      const prSets = (ex.sets || []).filter(s => s && s.completed && s.isPR);
+      const prSets = setsOf(ex).filter(s => s.completed && s.isPR);
       if (prSets.length === 0) continue;
       const bestSet = prSets.reduce((best, s) => {
-        const curE1 = estimateSet1RM(Number(s.weightKg) || 0, Number(s.reps) || 0);
-        const bestE1 = estimateSet1RM(Number(best.weightKg) || 0, Number(best.reps) || 0);
+        const curE1 = calculateEstimated1RM(Number(s.weightKg) || 0, Number(s.reps) || 0);
+        const bestE1 = calculateEstimated1RM(Number(best.weightKg) || 0, Number(best.reps) || 0);
         return curE1 >= bestE1 ? s : best;
       }, prSets[0]);
       const wt = Number(bestSet.weightKg) || 0;
@@ -1731,7 +1635,7 @@ export function generateCoachInsight(
         exerciseName: ex.exerciseName,
         weightKg: wt,
         reps: rp,
-        e1rm: estimateSet1RM(wt, rp),
+        e1rm: calculateEstimated1RM(wt, rp),
         prevBestWeightKg: prev.prevWeight,
         prevBestRepsAtSameOrHigher: prev.prevReps,
         prevBest1RM: prev.prev1RM
@@ -1764,7 +1668,7 @@ export function generateCoachInsight(
 
     const recoveryGoalCue =
       goal === 'strength'
-        ? `Take it easy tomorrow so you are fresh for heavy lifts. Your plan is ${weeklyTarget} days a week.`
+        ? `Take it easy tomorrow so you are fresh for heavy lifts. Your plan is ${daysAWeek(weeklyTarget)}.`
         : goal === 'hypertrophy'
         ? `Get 7 to 9 hours of sleep and enough protein tonight. Muscle grows while you recover.`
         : `Drink enough and eat enough protein today to get the most out of ${lastWorkout.name || 'that workout'}.`;
@@ -1834,7 +1738,7 @@ export function generateCoachInsight(
       badge: topPR.reps >= 10 ? 'New high-rep record' : 'New strength record',
       badgeType: 'emerald',
       title: `New record on ${topPR.exerciseName}: ${weightLabel} × ${topPR.reps}`,
-      summary: `You did ${topPR.reps} reps at ${weightLabel} ${timeSinceString}, in a workout of ${lastSets} sets${streakDays > 1 ? `, and kept your ${streakDays}-day streak going` : ''}.`,
+      summary: `You did ${topPR.reps} reps at ${weightLabel} ${timeSinceString}, in a workout of ${countOf(lastSets, 'set')}${streakDays > 1 ? `, and kept your ${streakDays}-day streak going` : ''}.`,
       actionItem: `${recoveredNames.length > 0 ? `Train what has recovered: ${nextTargetMuscle}.` : recoveryGoalCue}`,
       statsPills: [
         { label: 'Record set', value: `${weightLabel} × ${topPR.reps}` },
@@ -1876,8 +1780,8 @@ export function generateCoachInsight(
     for (const ex of lastWorkout.exercises) {
       const historicalPR = personalRecords.find(p => p.exerciseId === ex.exerciseId);
       if (historicalPR && historicalPR.maxWeightKg >= 20 && historicalPR.workoutId !== lastWorkout.id) {
-        const topSet = (ex.sets || [])
-          .filter(s => s && s.completed && s.type !== 'warmup' && !s.isBodyweight)
+        const topSet = setsOf(ex)
+          .filter(s => s.completed && s.type !== 'warmup' && !s.isBodyweight)
           .reduce((max, s) => ((Number(s.weightKg) || 0) > (Number(max?.weightKg) || 0) ? s : max), null as any);
 
         if (topSet && Number(topSet.weightKg) > 0) {
@@ -1940,7 +1844,7 @@ export function generateCoachInsight(
             badge: 'Lighter than usual',
             badgeType: 'amber',
             title: `You went lighter on ${u.name}`,
-            summary: `Your best set was ${u.actualWeight} ${unit} × ${u.actualReps} ${timeSinceString}. Your record is ${u.expectedWeight} ${unit}.${isHighFrequencyWeek ? ` You have already trained ${weeklyCount} times this week, so going lighter helps you avoid overdoing it.` : ' Going lighter on a low-energy day helps you keep good form.'}`,
+            summary: `Your best set was ${u.actualWeight} ${unit} × ${u.actualReps} ${timeSinceString}. Your record is ${u.expectedWeight} ${unit}.${isHighFrequencyWeek ? ` You have already trained ${countOf(weeklyCount, 'time')} this week, so going lighter helps you avoid overdoing it.` : ' Going lighter on a low-energy day helps you keep good form.'}`,
             actionItem: `Sleep well and warm up fully next time. Try ${Math.round(u.expectedWeight * 0.85)} ${unit} only if the warm-up feels easy.`,
             statsPills: [
               { label: 'Best set', value: `${u.actualWeight} ${unit}` },
@@ -1989,13 +1893,13 @@ export function generateCoachInsight(
         badge: `Trained ${hoursAgo === 1 ? '1 hour' : `${hoursAgo} hours`} ago`,
         badgeType: 'amber',
         title: `Recovering from ${lastWorkout.name || 'your last workout'}`,
-        summary: `You lifted ${lastVolKg.toLocaleString()} ${unit} in ${lastSets} sets ${timeSinceString}${volComparisonText}. Still recovering: ${fatigueFocus}.`,
+        summary: `You lifted ${lastVolKg.toLocaleString()} ${unit} in ${countOf(lastSets, 'set')} ${timeSinceString}${volComparisonText}. Still recovering: ${fatigueFocus}.`,
         actionItem: recoveredNames.length > 0
           ? `If you train tomorrow, do ${freshTargets} and let ${fatigueFocus} rest.`
           : `Take a rest day or a light walk so your muscles can recover before the next workout.`,
         statsPills: [
           { label: 'Lifted', value: `${lastVolKg.toLocaleString()} ${unit}` },
-          { label: 'Against average', value: volDiffPct !== null ? `${volDiffPct >= 0 ? '+' : ''}${volDiffPct}%` : `${lastSets} sets` },
+          { label: 'Against average', value: volDiffPct !== null ? `${volDiffPct >= 0 ? '+' : ''}${volDiffPct}%` : countOf(lastSets, 'set') },
           { label: 'Ready next', value: recoveredNames[0] || radar.suggestedFocusToday.title.split(' ')[0] }
         ]
       },
@@ -2003,8 +1907,8 @@ export function generateCoachInsight(
         category: 'recovery',
         badge: `${streakDays > 0 ? `${streakDays}-day streak` : `Trained ${hoursAgo === 1 ? '1 hour' : `${hoursAgo} hours`} ago`}`,
         badgeType: 'amber',
-        title: `${lastSets} sets done, ${firstName}`,
-        summary: `With ${lastWorkout.name || 'your last workout'} (${lastDurationMin} min) you have lifted ${radar.weeklyVolumeKg.toLocaleString()} ${unit} this week, in ${weeklyCount} of ${weeklyTarget} planned workouts.${athleteAge && athleteAge >= 35 ? ' At your age, good sleep tonight helps your muscles repair a lot.' : ' Drink enough and get your protein tonight.'}`,
+        title: `${countOf(lastSets, 'set')} done, ${firstName}`,
+        summary: `With ${lastWorkout.name || 'your last workout'} (${lastDurationMin} min) you have lifted ${radar.weeklyVolumeKg.toLocaleString()} ${unit} this week, in ${weeklyCount} of ${countOf(weeklyTarget, 'planned workout')}.${athleteAge && athleteAge >= 35 ? ' At your age, good sleep tonight helps your muscles repair a lot.' : ' Drink enough and get your protein tonight.'}`,
         actionItem: `Tomorrow, do ${radar.suggestedFocusToday.title} (about ${radar.suggestedFocusToday.estimatedDurationMinutes} min) or take a rest day.`,
         statsPills: [
           { label: 'Duration', value: `${lastDurationMin} min` },
@@ -2096,12 +2000,12 @@ export function generateCoachInsight(
           : `Today: ${radar.suggestedFocusToday.title}`,
         summary: isFrozen
           ? `You last trained ${timeSinceString}, and your ${streakDays}-day streak is safe through the rest day. 100% recovered: ${primeMuscles}.`
-          : `${daysAgo === 1 ? 'You have had one day off' : `It has been ${daysAgo} days since ${lastWorkout.name || 'your last workout'}`}. Fully recovered: ${primeMuscles}. You have done ${weeklyCount} of ${weeklyTarget} workouts this week.`,
+          : `${daysAgo === 1 ? 'You have had one day off' : `It has been ${daysAgo} days since ${lastWorkout.name || 'your last workout'}`}. Fully recovered: ${primeMuscles}. You have done ${weeklyCount} of ${countOf(weeklyTarget, 'workout')} this week.`,
         actionItem: suggestedProgressionCue || `Do ${radar.suggestedFocusToday.title} (about ${radar.suggestedFocusToday.estimatedDurationMinutes} min) to stay on track.`,
         statsPills: [
           { label: 'Recovered', value: recoveredNames[0] || radar.suggestedFocusToday.title.split(' ')[0] },
           { label: 'This week', value: `${weeklyCount} of ${weeklyTarget}` },
-          { label: 'Streak', value: isFrozen ? `${streakDays} days (safe)` : `${streakDays} days` }
+          { label: 'Streak', value: `${countOf(streakDays, 'day')}${isFrozen ? ' (safe)' : ''}` }
         ]
       },
       {
@@ -2110,8 +2014,8 @@ export function generateCoachInsight(
         badgeType: 'emerald',
         title: `Fully recovered: ${primeMuscles.split(',')[0]}`,
         summary: sessionsRemaining === 0
-          ? `You have done all ${weeklyTarget} planned workouts this week, ${firstName}! Your last one was ${timeSinceString}. Anything more for ${primeMuscles} is a bonus.`
-          : `${sessionsRemaining} more ${sessionsRemaining === 1 ? 'workout' : 'workouts'} to reach your goal of ${weeklyTarget} this week. Fully recovered since ${lastWorkout.name || 'your last workout'}: ${primeMuscles}.`,
+          ? `You have done ${weeklyTarget === 1 ? 'your planned workout' : `all ${weeklyTarget} planned workouts`} this week, ${firstName}! Your last one was ${timeSinceString}. Anything more for ${primeMuscles} is a bonus.`
+          : `${countOf(sessionsRemaining, 'more workout')} to reach your goal of ${weeklyTarget} this week. Fully recovered since ${lastWorkout.name || 'your last workout'}: ${primeMuscles}.`,
         actionItem: `Do ${radar.suggestedFocusToday.title} (about ${radar.suggestedFocusToday.estimatedDurationMinutes} min) and try for one more rep on your heaviest sets.`,
         statsPills: [
           { label: 'Last trained', value: timeSinceString },
@@ -2188,7 +2092,7 @@ export function generateCoachInsight(
           badge: 'Rested and ready',
           badgeType: 'purple',
           title: `${daysAgo} days off: you may be extra strong today`,
-          summary: `Many people are at their strongest after four to six days of rest, ${firstName}. With ${sortedWorkouts.length} workouts logged, you won't have lost your form, and the soreness is gone.`,
+          summary: `Many people are at their strongest after four to six days of rest, ${firstName}. With ${countOf(sortedWorkouts.length, 'workout')} logged, you won't have lost your form, and the soreness is gone.`,
           actionItem: `Warm up well, then do ${radar.suggestedFocusToday.title} and lift each rep fast with good form.`,
           statsPills: [
             { label: 'Rested', value: `${daysAgo} days` },

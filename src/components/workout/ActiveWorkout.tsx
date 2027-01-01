@@ -4,13 +4,10 @@ import {
   Workout,
   WorkoutExercise,
   WorkoutSet,
-  Exercise,
-  MuscleId
+  Exercise
 } from '../../types';
 import { EXERCISES_MAP, canonicalExerciseId, isBodyweightExercise } from '../../lib/exerciseDatabase';
-import {
-  calculateProgressiveOverload
-} from '../../lib/muscleMath';
+import { lastPerformance } from '../../lib/lastPerformance';
 import {
   ActiveWorkoutSession,
   getActiveWorkoutSession,
@@ -22,15 +19,27 @@ import {
   INACTIVITY_WARNING_BEFORE_MS,
   getSavedInactivityTimeoutMs,
   saveInactivityTimeoutMs,
-  pauseSessionIfInactive
+  pauseSessionIfInactive,
+  restLeftSeconds
 } from '../../lib/activeWorkoutStorage';
-import { checkActiveSetPR } from '../../lib/prMath';
+import { SetPRInfo, checkActiveSetPR } from '../../lib/prMath';
 import { isGenericWorkoutName, suggestWorkoutName } from '../../lib/workoutRecommendation';
+import { exercisesWithDoneSets } from '../../lib/workoutCounts';
 import { nativeHaptics } from '../../lib/nativeBridge';
 import { ExerciseSelectorModal } from './ExerciseSelectorModal';
 import { PlateCalculatorModal } from './PlateCalculatorModal';
 import { SetRow, SetRowHeadings } from './SetRow';
-import { countSets, withoutSet } from './removeSets';
+import { RemovedSet, canUndoRemoveSet, countSets, removeSet, undoRemoveSet } from './removeSets';
+import { hintFor } from './setValues';
+import { aimFor, aimText } from './aimFor';
+import { targetText } from './exerciseTarget';
+import { finishedSeconds, finishExercises } from './finishWorkout';
+import { RemovedExercise, removeExercise, restoreIndex, undoRemove } from './removeExercise';
+import { swapExercise } from './swapExercise';
+import { undoAfterSwap } from './undoAfterSwap';
+import { clockText } from './ResumeBar';
+import { UndoRow } from './UndoRow';
+import { REST_CHOICES, kg, restText } from '../ui/format';
 import { Modal } from '../ui/Modal';
 import { Menu } from '../ui/Menu';
 import { btn, card, field, iconBtn, label, muted, overlaySelect, recordText, sectionTitle, selectField } from '../ui/styles';
@@ -54,9 +63,39 @@ import {
   X
 } from 'lucide-react';
 
-const REST_CHOICES = [30, 60, 90, 120, 180, 300];
-const restLabel = (seconds: number) =>
-  seconds >= 120 && seconds % 60 === 0 ? `${seconds / 60} min` : `${seconds}s`;
+const sectionId = (exerciseId: string) => `exercise-${exerciseId}`;
+const undoId = (item: RemovedExercise) => `undo-${item.exercise.id}`;
+const undoSetId = (item: RemovedSet) => `undo-set-${item.set.id}`;
+/** Breaks only between the minutes and the seconds */
+const restLines = (seconds: number) => restText(seconds).replace(/(\d) /g, '$1\u00a0');
+
+/** Where a removed set belongs among the sets as they are now */
+const setPlace = (sets: WorkoutSet[], item: RemovedSet): number => {
+  for (let i = sets.length - 1; i >= 0; i--) {
+    if (item.aboveIds.includes(sets[i]?.id)) return i + 1;
+  }
+  return 0;
+};
+
+/** "62.5 kg × 5, was 60 kg", or nothing when the set is no record */
+const recordLine = (set: WorkoutSet, record: SetPRInfo | null, isBW: boolean): string => {
+  if (!record?.isPR) return '';
+  const weight = Number(set.weightKg) || 0;
+  const load = isBW && (set.isBodyweight || weight === 0) ? (weight > 0 ? `BW+${kg(weight)}` : 'BW') : kg(weight);
+  const before = record.previousBest;
+  const was = record.prType === 'weight' ? before?.weightKg && kg(before.weightKg) : before?.reps && `${before.reps} reps`;
+  return `${load} × ${set.reps}${was ? `, was ${was}` : ''}`;
+};
+
+/** "set 2, 60 kg × 6", or only "set 2" when nothing was filled in */
+const describeSet = (set: WorkoutSet, isBW: boolean): string => {
+  const weight = Number(set.weightKg) || 0;
+  const reps = Number(set.reps) || 0;
+  const onlyBody = isBW && (set.isBodyweight ?? true);
+  const load = onlyBody ? (weight > 0 ? `BW+${kg(weight)}` : reps > 0 ? 'BW' : '') : weight > 0 ? kg(weight) : '';
+  const values = [load, reps > 0 ? String(reps) : ''].filter(Boolean).join(' × ');
+  return `set ${set.setNumber}${values ? `, ${values}${reps > 0 && !load ? ' reps' : ''}` : ''}`;
+};
 
 interface ActiveWorkoutProps {
   /** Whose workout this is. Render with key={ownerId}, so a change of account starts afresh. */
@@ -66,6 +105,8 @@ interface ActiveWorkoutProps {
   onFinishWorkout: (workout: Workout) => void | Promise<void>;
   onCancelWorkout: () => void;
   onMinimize?: () => void;
+  /** Android back asks this first: it closes a small popup of this screen, if one is open */
+  closePopupRef?: React.RefObject<(() => boolean) | null>;
 }
 
 export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
@@ -74,7 +115,8 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
   previousWorkouts: allWorkouts,
   onFinishWorkout,
   onCancelWorkout,
-  onMinimize
+  onMinimize,
+  closePopupRef
 }) => {
   // Retrieve saved active workout session if present
   const savedSession = useMemo(() => getActiveWorkoutSession(ownerId), []);
@@ -97,6 +139,12 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
   const [workoutName, setWorkoutName] = useState<string>(() => {
     return savedSession?.name || initialWorkout?.name || 'Live Workout Session';
   });
+  /** Typed by hand, so it is kept even if it looks like an automatic one */
+  const [nameTyped, setNameTyped] = useState<boolean>(savedSession?.nameTyped || false);
+  const typeName = (name: string) => {
+    setWorkoutName(name);
+    setNameTyped(true);
+  };
   const [workoutNotes, setWorkoutNotes] = useState<string>(() => {
     return savedSession?.notes ?? initialWorkout?.notes ?? '';
   });
@@ -172,29 +220,28 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
     }
   };
 
-  // Rest Timer State
-  const getInitialRestSeconds = () => {
-    if (savedSession?.restEndTimestamp) {
-      if (savedSession.isRestPaused && savedSession.restPausedRemaining) {
-        return savedSession.restPausedRemaining;
-      }
-      const msLeft = savedSession.restEndTimestamp - Date.now();
-      const secLeft = Math.ceil(msLeft / 1000);
-      return secLeft > 0 ? secLeft : null;
-    }
-    return savedSession?.restTimerSeconds ?? null;
-  };
-
-  const [restTimerSeconds, setRestTimerSeconds] = useState<number | null>(getInitialRestSeconds);
+  // Rest Timer State. Seconds left; 0: rest is over, until it is closed or a new one starts; null: no rest
+  const [restTimerSeconds, setRestTimerSeconds] = useState<number | null>(() =>
+    savedSession ? restLeftSeconds(savedSession) : null
+  );
   const [restTimerTotal, setRestTimerTotal] = useState<number>(savedSession?.restTimerTotal || 90);
   const [isRestPaused, setIsRestPaused] = useState<boolean>(savedSession?.isRestPaused || false);
-  const [restCompletedNotice, setRestCompletedNotice] = useState<boolean>(false);
+  const restOver = restTimerSeconds === 0;
+  const restRunning = restTimerSeconds !== null && !restOver;
 
   const restEndTimestampRef = useRef<number | null>(savedSession?.restEndTimestamp ?? null);
   const restPausedRemainingRef = useRef<number | null>(savedSession?.restPausedRemaining ?? null);
+  /** The set that started this rest; un-ticking it stops the rest. Null when started by hand. */
+  const restSetIdRef = useRef<string | null>(savedSession?.restSetId ?? null);
 
   // Modals
   const [showExerciseSelector, setShowExerciseSelector] = useState(false);
+  /** Taken out on this screen and still offering Undo. Never stored: a reload keeps them removed. */
+  const [removed, setRemoved] = useState<RemovedExercise[]>([]);
+  const [removedSets, setRemovedSets] = useState<RemovedSet[]>([]);
+  const [removalNews, setRemovalNews] = useState('');
+  /** Element to focus once the list has been redrawn, because the one that had the focus is gone */
+  const focusNextRef = useRef<string | null>(null);
   const [substitutingExerciseIndex, setSubstitutingExerciseIndex] = useState<number | null>(null);
   const [showPlateCalculator, setShowPlateCalculator] = useState(false);
   const [plateCalcInitialWeight, setPlateCalcInitialWeight] = useState<number>(60);
@@ -210,6 +257,22 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
   const lastActivityAtRef = useRef<number>(savedSession?.lastActivityAt || Date.now());
   const lastActivityPersistRef = useRef<number>(0);
   const timerSettingsRef = useRef<HTMLDivElement | null>(null);
+  const closeTimerSettings = () => {
+    // Back to its button, not lost with the popup
+    timerSettingsRef.current?.querySelector('button')?.focus({ preventScroll: true });
+    setShowTimerSettings(false);
+  };
+  useEffect(() => {
+    if (!closePopupRef) return;
+    closePopupRef.current = () => {
+      if (!showTimerSettings) return false;
+      closeTimerSettings();
+      return true;
+    };
+    return () => {
+      closePopupRef.current = null;
+    };
+  }, [showTimerSettings, closePopupRef]);
 
   // Synchronize state to persistent localStorage
   const syncToStorage = useCallback(() => {
@@ -217,6 +280,7 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
       id: workoutIdRef.current,
       userId: ownerId,
       name: workoutName,
+      nameTyped,
       notes: workoutNotes,
       startedAt: workoutStartedAtRef.current,
       workoutDateTime,
@@ -232,11 +296,13 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
       restEndTimestamp: restEndTimestampRef.current,
       isRestPaused,
       restPausedRemaining: restPausedRemainingRef.current,
+      restSetId: restSetIdRef.current,
       updatedAt: Date.now()
     };
     saveActiveWorkoutSession(session);
   }, [
     workoutName,
+    nameTyped,
     workoutNotes,
     workoutDateTime,
     exercises,
@@ -283,7 +349,7 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
     }
   }, [isTimerRunning, inactivityTimeoutMs]);
 
-  // Close timer settings popover when clicking outside
+  // Close timer settings popover when clicking outside or on Escape
   useEffect(() => {
     if (!showTimerSettings) return;
     const handleOutside = (e: PointerEvent) => {
@@ -291,8 +357,15 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
         setShowTimerSettings(false);
       }
     };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeTimerSettings();
+    };
     document.addEventListener('pointerdown', handleOutside);
-    return () => document.removeEventListener('pointerdown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
   }, [showTimerSettings]);
 
   // Workout interaction resets idleness; a passive rest countdown does not.
@@ -416,124 +489,50 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
     };
   }, [isTimerRunning, inactivityTimeoutMs]);
 
-  // Audio chime player for rest completion
-  const playTimerChime = () => {
-    try {
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
-      if (ctx.state === 'suspended') {
-        ctx.resume();
-      }
-      const playTone = (freq: number, start: number, duration: number) => {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(freq, start);
-        gain.gain.setValueAtTime(0.15, start);
-        gain.gain.exponentialRampToValueAtTime(0.001, start + duration);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(start);
-        osc.stop(start + duration);
-      };
-      playTone(880, ctx.currentTime, 0.2);
-      playTone(1174.66, ctx.currentTime + 0.16, 0.4);
-    } catch {
-      // audio context fallback
-    }
-  };
-
-  // Rest Timer Countdown Effect: Wall-clock driven, immune to re-renders
-  const isRestActive = restTimerSeconds !== null;
+  // Rest countdown, by the wall clock. The sound at the end comes from App, which also hears it when minimised.
   useEffect(() => {
-    if (!isRestActive || isRestPaused) return;
+    if (!restRunning || isRestPaused) return;
 
     const checkRestCountdown = () => {
       if (!restEndTimestampRef.current) return;
-      const msLeft = restEndTimestampRef.current - Date.now();
-      const secondsLeft = Math.ceil(msLeft / 1000);
-
-      if (secondsLeft <= 0) {
-        setRestTimerSeconds(0);
-        restEndTimestampRef.current = null;
-        setRestCompletedNotice(true);
-        playTimerChime();
-        nativeHaptics.heavy();
-        try {
-          if (typeof navigator !== 'undefined' && navigator.vibrate) {
-            navigator.vibrate([150, 100, 250]);
-          }
-        } catch {
-          // ignore
-        }
-      } else {
-        setRestTimerSeconds(secondsLeft);
-      }
+      setRestTimerSeconds(Math.max(0, Math.ceil((restEndTimestampRef.current - Date.now()) / 1000)));
     };
 
     checkRestCountdown();
     const interval = setInterval(checkRestCountdown, 250);
-
-    const handleSync = () => {
-      checkRestCountdown();
-    };
-
-    document.addEventListener('visibilitychange', handleSync);
-    window.addEventListener('focus', handleSync);
-
+    document.addEventListener('visibilitychange', checkRestCountdown);
+    window.addEventListener('focus', checkRestCountdown);
     return () => {
       clearInterval(interval);
-      document.removeEventListener('visibilitychange', handleSync);
-      window.removeEventListener('focus', handleSync);
+      document.removeEventListener('visibilitychange', checkRestCountdown);
+      window.removeEventListener('focus', checkRestCountdown);
     };
-  }, [isRestActive, isRestPaused]);
+  }, [restRunning, isRestPaused]);
 
-  // Auto-dismiss rest completion banner after 5 seconds
-  useEffect(() => {
-    if (!restCompletedNotice) return;
-    const timeout = setTimeout(() => {
-      setRestCompletedNotice(false);
-      setRestTimerSeconds(null);
-    }, 5000);
-    return () => clearTimeout(timeout);
-  }, [restCompletedNotice]);
-
-  const startRestTimer = (seconds: number) => {
-    if (seconds <= 0) {
-      dismissRestTimer();
-      return;
-    }
-    const safeSec = Math.round(seconds);
+  const startRestTimer = (seconds: number, startedBySetId: string | null = null) => {
+    const safeSec = Math.max(1, Math.round(seconds));
     setRestTimerTotal(safeSec);
     setRestTimerSeconds(safeSec);
     setIsRestPaused(false);
-    setRestCompletedNotice(false);
     restPausedRemainingRef.current = null;
+    restSetIdRef.current = startedBySetId;
     restEndTimestampRef.current = Date.now() + safeSec * 1000;
   };
 
   const addRestSeconds = (extraSeconds: number) => {
-    setRestCompletedNotice(false);
-    if (restTimerSeconds === null) {
-      startRestTimer(extraSeconds);
+    if (!restRunning || restTimerSeconds === null) {
+      startRestTimer(extraSeconds, restSetIdRef.current);
       return;
     }
     if (isRestPaused) {
       const newRemaining = Math.max(1, (restPausedRemainingRef.current || restTimerSeconds) + extraSeconds);
       restPausedRemainingRef.current = newRemaining;
       setRestTimerSeconds(newRemaining);
-      setRestTimerTotal(prev => prev + extraSeconds);
     } else {
-      if (restEndTimestampRef.current) {
-        restEndTimestampRef.current += extraSeconds * 1000;
-      } else {
-        restEndTimestampRef.current = Date.now() + (restTimerSeconds + extraSeconds) * 1000;
-      }
-      setRestTimerTotal(prev => prev + extraSeconds);
-      const remaining = Math.max(1, Math.ceil((restEndTimestampRef.current - Date.now()) / 1000));
-      setRestTimerSeconds(remaining);
+      restEndTimestampRef.current = (restEndTimestampRef.current || Date.now() + restTimerSeconds * 1000) + extraSeconds * 1000;
+      setRestTimerSeconds(Math.max(1, Math.ceil((restEndTimestampRef.current - Date.now()) / 1000)));
     }
+    setRestTimerTotal(prev => prev + extraSeconds);
   };
 
   const toggleRestPause = () => {
@@ -555,38 +554,35 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
 
   const dismissRestTimer = () => {
     setRestTimerSeconds(null);
-    setRestCompletedNotice(false);
     setIsRestPaused(false);
     restEndTimestampRef.current = null;
     restPausedRemainingRef.current = null;
+    restSetIdRef.current = null;
   };
 
-  const formatTime = (totalSeconds: number) => {
-    const safe = Math.max(0, Math.floor(totalSeconds));
-    const hrs = Math.floor(safe / 3600);
-    const mins = Math.floor((safe % 3600) / 60);
-    const secs = safe % 60;
-    if (hrs > 0) {
-      return `${hrs}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
-    }
-    return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
-  };
+  // The Rest button in the header and the rest bar replace each other: the focus goes along
+  const restFocusRef = useRef<string | null>(null);
+  useEffect(() => {
+    const id = restFocusRef.current;
+    restFocusRef.current = null;
+    if (id) document.getElementById(id)?.focus({ preventScroll: true });
+  }, [restRunning, restOver]);
 
-  // Find previous performance for progressive overload (excluding current workout)
-  const getPreviousPerformance = (exerciseId: string, exerciseName: string) => {
-    const normName = (exerciseName || '').trim().toLowerCase();
-    const targetId = canonicalExerciseId(exerciseId);
-    for (const w of previousWorkouts) {
-      if (w.id === workoutIdRef.current) continue;
-      const match = w.exercises?.find(
-        e => canonicalExerciseId(e.exerciseId) === targetId || (normName && e.exerciseName?.trim().toLowerCase() === normName)
-      );
-      if (match && Array.isArray(match.sets) && match.sets.length > 0) {
-        return match;
-      }
-    }
-    return null;
-  };
+  // Last time each exercise was really done, for its hints and advice. The clock redraws this
+  // screen twice a second, so it is only looked up when the workout or the history changes.
+  const lastTimes = useMemo(
+    () => exercises.map(ex => lastPerformance(ex.exerciseId, ex.exerciseName, previousWorkouts)),
+    [exercises, previousWorkouts]
+  );
+
+  useEffect(() => {
+    const id = focusNextRef.current;
+    focusNextRef.current = null;
+    const el = id && document.getElementById(id);
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    (el.closest('[data-undo-row]') || el).scrollIntoView({ block: 'nearest' });
+  }, [exercises, removed, removedSets]);
 
   // Find all-time PR for an exercise across ALL previous workouts and completed sets in current session
   const getExercisePR = (exerciseId: string, exerciseName: string, isBWMode: boolean) => {
@@ -633,7 +629,7 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
 
     if (!hasData) return null;
     if (bestWeight > 0) {
-      return { label: `${bestWeight}kg × ${bestRepsAtMaxWeight}` };
+      return { label: `${kg(bestWeight)} × ${bestRepsAtMaxWeight}` };
     }
     if (bestBwReps > 0) {
       return { label: `BW × ${bestBwReps}` };
@@ -646,23 +642,17 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
     const isBW = selected.equipment === 'bodyweight' || isBodyweightExercise(selected.id, selected.name, selected.equipment);
 
     if (substitutingExerciseIndex !== null) {
-      // Substitute existing exercise
-      setExercises(prev => {
-        const updated = [...prev];
-        updated[substitutingExerciseIndex] = {
-          ...updated[substitutingExerciseIndex],
-          exerciseId: selected.id,
-          exerciseName: selected.name,
-          isBodyweight: isBW,
-          sets: (updated[substitutingExerciseIndex].sets || []).map(s => ({
-            ...s,
-            isBodyweight: isBW,
-            weightKg: isBW ? 0 : (s.weightKg || 0),
-            reps: s.reps || 0
-          }))
-        };
-        return updated;
-      });
+      // Sets already done stay under the exercise they were done with
+      const index = substitutingExerciseIndex;
+      const newId = `we_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`;
+      const swapped = swapExercise(exercises, index, selected, newId);
+      if (swapped !== exercises) {
+        focusNextRef.current = sectionId(swapped.some(e => e.id === newId) ? newId : exercises[index]?.id);
+        setExercises(prev => swapExercise(prev, index, selected, newId));
+        if (swapped.some(e => e.id === newId)) setRemoved(prev => undoAfterSwap(prev, exercises[index].id, newId));
+        // Swapped away completely: its removed sets belonged to the other lift
+        setRemovedSets(prev => prev.filter(item => canUndoRemoveSet(swapped, item)));
+      }
       setSubstitutingExerciseIndex(null);
     } else {
       // Add new exercise - leave weightKg and reps empty (0) for user to input
@@ -707,40 +697,61 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
     setShowExerciseSelector(false);
   };
 
-  /** Takes the change, or asks first when it would leave the workout empty: only a clear yes discards it */
-  const keepOrAsk = (remaining: WorkoutExercise[]) => {
-    if (countSets(remaining) === 0) setDiscardQuestion('empty');
-    else setExercises(remaining);
+  /** Removes it and offers Undo, or asks first when nothing would be left: only a clear yes discards the workout */
+  const handleRemoveExercise = (index: number) => {
+    const name = exercises[index]?.exerciseName;
+    if (countSets(exercises.filter((_, i) => i !== index)) === 0) {
+      setDiscardQuestion('empty');
+      return;
+    }
+    const result = removeExercise(exercises, index, removed);
+    focusNextRef.current = undoId(result.removed);
+    setExercises(result.exercises);
+    setRemoved(prev => [...prev, result.removed]);
+    setRemovedSets(prev => prev.filter(item => canUndoRemoveSet(result.exercises, item)));
+    setRemovalNews(`Removed ${name}. Undo is available.`);
   };
 
-  const handleRemoveExercise = (index: number) => keepOrAsk(exercises.filter((_, i) => i !== index));
+  const handleUndoRemove = (item: RemovedExercise) => {
+    focusNextRef.current = sectionId(item.exercise.id);
+    setExercises(prev => undoRemove(prev, item));
+    setRemoved(prev => prev.filter(r => r !== item));
+    setRemovalNews(`${item.exercise.exerciseName} is back.`);
+  };
+
+  const handleDismissRemoved = (item: RemovedExercise) => {
+    const next = exercises[Math.min(restoreIndex(exercises, item), exercises.length - 1)];
+    focusNextRef.current = next ? sectionId(next.id) : null;
+    setRemoved(prev => prev.filter(r => r !== item));
+    setRemovalNews('');
+  };
 
   const handleAddSet = (exerciseIndex: number) => {
-    setExercises(prev => {
-      const updated = [...prev];
-      if (!Array.isArray(updated[exerciseIndex].sets)) {
-        updated[exerciseIndex].sets = [];
-      }
-      const currentSets = updated[exerciseIndex].sets;
-      const lastSet = currentSets[currentSets.length - 1];
-      const newSetNumber = currentSets.length + 1;
-      const def = EXERCISES_MAP[updated[exerciseIndex].exerciseId];
-      const isBWCompatible = isBodyweightExercise(updated[exerciseIndex].exerciseId, updated[exerciseIndex].exerciseName, def?.equipment);
-      const isBW = isBWCompatible ? (updated[exerciseIndex].isBodyweight ?? true) : false;
-      const lastSetIsBW = lastSet ? (lastSet.isBodyweight ?? isBW) : isBW;
-
-      currentSets.push({
-        id: `s_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
-        setNumber: newSetNumber,
-        type: 'normal',
-        isBodyweight: isBW ? lastSetIsBW : false,
-        weightKg: 0,
-        reps: 0,
-        completed: false
-      });
-      nativeHaptics.light();
-      return updated;
-    });
+    const newId = `s_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`;
+    setExercises(prev =>
+      prev.map((ex, i) => {
+        if (i !== exerciseIndex) return ex;
+        const sets = Array.isArray(ex.sets) ? ex.sets : [];
+        const def = EXERCISES_MAP[ex.exerciseId];
+        const isBW = isBodyweightExercise(ex.exerciseId, ex.exerciseName, def?.equipment) && (ex.isBodyweight ?? true);
+        return {
+          ...ex,
+          sets: [
+            ...sets,
+            {
+              id: newId,
+              setNumber: sets.length + 1,
+              type: 'normal',
+              isBodyweight: isBW && (sets[sets.length - 1]?.isBodyweight ?? true),
+              weightKg: 0,
+              reps: 0,
+              completed: false
+            }
+          ]
+        };
+      })
+    );
+    nativeHaptics.light();
   };
 
   const handleToggleExerciseBodyweight = (exerciseIndex: number) => {
@@ -772,28 +783,48 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
     setIndex: number,
     updates: Partial<WorkoutSet>
   ) => {
-    setExercises(prev => {
-      const updated = [...prev];
-      const currentSet = { ...updated[exerciseIndex].sets[setIndex], ...updates };
-
-      if (updates.completed === true) {
-        currentSet.completedAt = new Date().toISOString();
-        const targetRest = updated[exerciseIndex].targetRestSeconds || 90;
-        startRestTimer(targetRest);
-        if (currentSet.isPR) {
-          nativeHaptics.success();
-        } else {
-          nativeHaptics.medium();
-        }
-      }
-
-      updated[exerciseIndex].sets[setIndex] = currentSet;
-      return updated;
-    });
+    const changes = updates.completed === true ? { ...updates, completedAt: new Date().toISOString() } : updates;
+    setExercises(prev =>
+      prev.map((ex, i) =>
+        i === exerciseIndex ? { ...ex, sets: ex.sets.map((s, n) => (n === setIndex ? { ...s, ...changes } : s)) } : ex
+      )
+    );
+    const set = exercises[exerciseIndex]?.sets[setIndex];
+    if (updates.completed === true) {
+      startRestTimer(exercises[exerciseIndex]?.targetRestSeconds || 90, set?.id || null);
+      nativeHaptics.medium();
+    } else if (updates.completed === false && set?.id && restSetIdRef.current === set.id) {
+      dismissRestTimer();
+    }
   };
 
-  const handleRemoveSet = (exerciseIndex: number, setIndex: number) =>
-    keepOrAsk(withoutSet(exercises, exerciseIndex, setIndex));
+  /** Removes it and offers Undo. Without its last set the exercise goes too, and then that is what Undo brings back. */
+  const handleRemoveSet = (exerciseIndex: number, setIndex: number) => {
+    if (countSets([exercises[exerciseIndex]]) <= 1) {
+      handleRemoveExercise(exerciseIndex);
+      return;
+    }
+    const result = removeSet(exercises, exerciseIndex, setIndex, removedSets);
+    focusNextRef.current = undoSetId(result.removed);
+    setExercises(result.exercises);
+    setRemovedSets(prev => [...prev, result.removed]);
+    setRemovalNews(`Removed set ${result.removed.set.setNumber} of ${exercises[exerciseIndex].exerciseName}. Undo is available.`);
+  };
+
+  const handleUndoRemoveSet = (item: RemovedSet) => {
+    focusNextRef.current = `set-${item.set.id}`;
+    setExercises(prev => undoRemoveSet(prev, item));
+    setRemovedSets(prev => prev.filter(r => r !== item));
+    setRemovalNews('The set is back.');
+  };
+
+  const handleDismissRemovedSet = (item: RemovedSet) => {
+    const sets = exercises.find(e => e.id === item.exerciseId)?.sets || [];
+    const next = sets[Math.min(setPlace(sets, item), sets.length - 1)];
+    focusNextRef.current = next ? `set-${next.id}` : null;
+    setRemovedSets(prev => prev.filter(r => r !== item));
+    setRemovalNews('');
+  };
 
   const handleUpdateExerciseRest = (exerciseIndex: number, restSeconds: number) => {
     setExercises(prev => {
@@ -806,53 +837,34 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
     });
   };
 
-  // Calculated totals
-  const stats = useMemo(() => {
-    let volume = 0;
-    let completedSets = 0;
-    const targetedMuscles = new Set<MuscleId>();
+  // What finishing now would save. The finish window shows these same numbers.
+  const { exercises: finalExercises, summary } = useMemo(
+    () => finishExercises(exercises, previousWorkouts),
+    [exercises, previousWorkouts]
+  );
+  const somethingDone = summary.setsDone + summary.warmupsDone > 0;
 
-    exercises.forEach(ex => {
-      const def = EXERCISES_MAP[ex.exerciseId];
-      const setsArr = Array.isArray(ex?.sets) ? ex.sets : [];
-      setsArr.forEach(s => {
-        if (s.completed && s.type !== 'warmup') {
-          volume += (s.weightKg || 0) * (s.reps || 0);
-          completedSets++;
-          if (def?.muscles) {
-            def.muscles.forEach(m => targetedMuscles.add(m.muscleId));
-          }
-        }
-      });
-    });
+  /** Named after what was done; while nothing is, after everything in the list */
+  const suggestName = () => {
+    const done = exercisesWithDoneSets(exercises);
+    return suggestWorkoutName(done.length > 0 ? done : exercises, previousWorkouts, EXERCISES_MAP);
+  };
+  const nameIsAutomatic = isGenericWorkoutName(workoutName) && !(nameTyped && workoutName.trim());
 
-    return {
-      volume: Math.round(volume),
-      completedSets,
-      musclesCount: targetedMuscles.size,
-      targetedMuscles: Array.from(targetedMuscles)
-    };
-  }, [exercises]);
-
-  // Compute live PR count for the current session
-  const totalSessionPRs = useMemo(() => {
-    let count = 0;
-    exercises.forEach(ex => {
-      const setsArr = Array.isArray(ex?.sets) ? ex.sets : [];
-      setsArr.forEach((s, sIdx) => {
-        if (s && s.completed) {
-          const prior = setsArr.slice(0, sIdx).filter(ps => ps && ps.completed);
-          const pr = checkActiveSetPR(s, ex.exerciseId, ex.exerciseName, previousWorkouts, prior);
-          if (pr.isPR) count++;
-        }
-      });
-    });
-    return count;
-  }, [exercises, previousWorkouts]);
+  const discardNow = () => {
+    clearActiveWorkoutSession(ownerId, workoutIdRef.current);
+    onCancelWorkout();
+  };
+  const handleDiscard = () => {
+    const nothingToLose =
+      exercises.length === 0 && !workoutNotes.trim() && removed.length === 0 && removedSets.length === 0;
+    if (nothingToLose) discardNow();
+    else setDiscardQuestion('asked');
+  };
 
   // Finish Workout
   const handleCompleteWorkout = async () => {
-    if (isSubmittingRef.current) return;
+    if (isSubmittingRef.current || !somethingDone) return;
     isSubmittingRef.current = true;
     setIsSavingWorkout(true);
     setSaveError(null);
@@ -861,34 +873,10 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
       nativeHaptics.success();
       const rawStart = new Date(workoutDateTime);
       const chosenStartDate = isNaN(rawStart.getTime()) ? new Date() : rawStart;
-      const durationSeconds = Math.max(60, Number.isFinite(elapsedSeconds) ? elapsedSeconds : 60);
+      const durationSeconds = finishedSeconds(elapsedSeconds);
       const completedDate = new Date(chosenStartDate.getTime() + durationSeconds * 1000);
 
-      const finalExercises = exercises.map(ex => {
-        const sets = Array.isArray(ex.sets) ? ex.sets : [];
-        return {
-          ...ex,
-          sets: sets.map((s, sIdx) => {
-            if (!s || !s.completed) return s;
-            const prior = sets.slice(0, sIdx).filter(ps => ps && ps.completed);
-            const pr = checkActiveSetPR(s, ex.exerciseId, ex.exerciseName, previousWorkouts, prior);
-            if (pr.isPR) {
-              return {
-                ...s,
-                isPR: true,
-                prType: pr.prType
-              };
-            }
-            return s;
-          })
-        };
-      });
-
-      const rawName = workoutName.trim();
-      const resolvedName =
-        isGenericWorkoutName(rawName) && finalExercises.length > 0
-          ? suggestWorkoutName(finalExercises, previousWorkouts, EXERCISES_MAP)
-          : (rawName || 'Upper');
+      const resolvedName = nameIsAutomatic ? suggestName() : workoutName.trim();
 
       const finalWorkout: Workout = {
         id: workoutIdRef.current,
@@ -898,13 +886,16 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
         completedAt: completedDate.toISOString(),
         durationSeconds: durationSeconds,
         notes: workoutNotes,
-        totalVolumeKg: stats.volume,
-        totalSets: stats.completedSets,
-        musclesTrained: stats.targetedMuscles,
+        totalVolumeKg: summary.volumeKg,
+        totalSets: summary.setsDone,
+        musclesTrained: summary.muscles,
         exercises: finalExercises,
-        prCount: totalSessionPRs
+        prCount: summary.records.length
       };
 
+      await Promise.resolve(onFinishWorkout(finalWorkout));
+
+      // Only once it is saved: a failed save is nothing to celebrate
       try {
         confetti({
           particleCount: 100,
@@ -915,29 +906,86 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
       } catch {
         // ignore
       }
-
-      await Promise.resolve(onFinishWorkout(finalWorkout));
-    } catch (err) {
+    } catch (err: any) {
       console.error('[ActiveWorkout] Failed to save workout:', err);
-      setSaveError('Could not save your workout. Please try again.');
+      setSaveError(
+        err?.name === 'NotKeptError'
+          ? `Your workout is not saved: ${err.message}, then try again.`
+          : 'Could not save your workout. Please try again.'
+      );
       isSubmittingRef.current = false;
       setIsSavingWorkout(false);
     }
   };
 
+  /** Undo for what was removed from this place in the list */
+  const undoRows = (place: number) =>
+    removed
+      .filter(item => restoreIndex(exercises, item) === place)
+      .sort((a, b) =>
+        b.aboveIds.includes(a.exercise.id) ? -1 : a.aboveIds.includes(b.exercise.id) ? 1 : 0
+      )
+      .map(item => (
+        <UndoRow
+          key={undoId(item)}
+          id={undoId(item)}
+          text={`Removed ${item.exercise.exerciseName}`}
+          undoLabel={`Undo, put back ${item.exercise.exerciseName}`}
+          dismissLabel={`Dismiss undo for ${item.exercise.exerciseName}`}
+          onUndo={() => handleUndoRemove(item)}
+          onDismiss={() => handleDismissRemoved(item)}
+        />
+      ));
+
+  /** The same among the sets of one exercise */
+  const undoSetRows = (ex: WorkoutExercise, isBW: boolean, place: number) =>
+    removedSets
+      .filter(item => item.exerciseId === ex.id && setPlace(ex.sets, item) === place)
+      .sort((a, b) => (b.aboveIds.includes(a.set.id) ? -1 : a.aboveIds.includes(b.set.id) ? 1 : 0))
+      .map(item => (
+        <UndoRow
+          key={undoSetId(item)}
+          id={undoSetId(item)}
+          inSets
+          text={`Removed ${describeSet(item.set, isBW)}`}
+          undoLabel={`Undo, put back ${describeSet(item.set, isBW)} of ${ex.exerciseName}`}
+          dismissLabel={`Dismiss undo for ${describeSet(item.set, isBW)} of ${ex.exerciseName}`}
+          onUndo={() => handleUndoRemoveSet(item)}
+          onDismiss={() => handleDismissRemovedSet(item)}
+        />
+      ));
+
   const parsedDate = new Date(workoutDateTime);
   const dateLabel = `${parsedDate.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}, ${parsedDate.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
-  const restIsOn = restTimerSeconds !== null || restCompletedNotice;
+  const finishRows: { name: string; value: string; lines?: string[]; warn?: boolean }[] = [
+    {
+      name: 'Sets done',
+      value: summary.setsDone > 0 ? String(summary.setsDone) : `Only warm-ups (${summary.warmupsDone})`
+    },
+    ...(summary.setsNotDone > 0 ? [{ name: 'Sets not done', value: String(summary.setsNotDone), warn: true }] : []),
+    { name: 'Weight lifted', value: `${summary.volumeKg.toLocaleString()} kg` },
+    ...(summary.records.length > 0
+      ? [{
+          name: 'Records',
+          value: String(summary.records.length),
+          lines: summary.records.map(r => `${r.exerciseName}, ${r.text}`)
+        }]
+      : []),
+    { name: 'Duration', value: `${Math.round(finishedSeconds(elapsedSeconds) / 60)} min` },
+    ...(summary.muscleNames.length > 0 ? [{ name: 'Muscles worked', value: summary.muscleNames.join(', ') }] : []),
+    { name: 'Date', value: dateLabel }
+  ];
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
+      <h1 className="sr-only">{workoutName.trim() || 'Workout'}</h1>
       <header className="sticky top-0 z-40 -mt-[var(--safe-area-top)] pt-[calc(0.5rem+var(--safe-area-top))] pb-2 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6">
         <div className="max-w-3xl mx-auto flex flex-wrap items-center gap-x-1 sm:gap-x-2 gap-y-1">
           {onMinimize && (
             <button
               type="button"
               onClick={onMinimize}
-              className={`${iconBtn} order-1 -ml-1`}
+              className={`${iconBtn} w-11 h-11 order-1 -ml-1`}
               title="Back to the app. The workout keeps running."
               aria-label="Minimize workout"
             >
@@ -947,7 +995,7 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
           <input
             type="text"
             value={workoutName}
-            onChange={e => setWorkoutName(e.target.value)}
+            onChange={e => typeName(e.target.value)}
             className="order-2 flex-1 basis-0 min-w-0 h-11 px-2 rounded-lg bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 focus:bg-white dark:focus:bg-slate-950 focus:outline-hidden focus:ring-2 focus:ring-blue-500 text-base max-[359px]:text-sm max-[359px]:px-1 font-semibold truncate transition-colors duration-150"
             placeholder="Workout name"
             aria-label="Workout name"
@@ -956,47 +1004,51 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
           <div className="order-4 sm:order-3 w-full sm:w-auto flex items-center gap-1">
             <button
               onClick={toggleWorkoutTimer}
-              className={`${btn.quiet} max-sm:mr-auto tabular-nums ${isTimerRunning ? '' : 'text-amber-700 dark:text-amber-400'}`}
+              className={`${btn.quiet} min-h-11 max-sm:mr-auto tabular-nums ${isTimerRunning ? '' : 'text-amber-700 dark:text-amber-400'}`}
               title={isTimerRunning ? 'Pause workout clock' : 'Resume workout clock'}
-              aria-label={`${isTimerRunning ? 'Pause' : 'Resume'} workout clock, ${formatTime(elapsedSeconds)}`}
+              aria-label={`${isTimerRunning ? 'Pause' : 'Resume'} workout clock, ${clockText(elapsedSeconds)}`}
             >
               {isTimerRunning ? <Pause className="w-4 h-4 shrink-0" /> : <Play className="w-4 h-4 shrink-0 fill-current" />}
-              <span>{formatTime(elapsedSeconds)}</span>
+              <span>{clockText(elapsedSeconds)}</span>
               {!isTimerRunning && <span className="font-medium max-[360px]:sr-only">Paused</span>}
             </button>
 
-            <button
-              onClick={() => {
-                if (restTimerSeconds === null && !restCompletedNotice) {
+            {!restRunning && (
+              <button
+                id="start-rest-btn"
+                type="button"
+                onClick={() => {
+                  restFocusRef.current = 'pause-rest-btn';
                   startRestTimer(90);
-                } else if (restTimerSeconds !== null) {
-                  toggleRestPause();
-                }
-              }}
-              className={btn.quiet}
-              title={restTimerSeconds === null ? 'Start a 90 second rest' : isRestPaused ? 'Resume rest' : 'Pause rest'}
-            >
-              <Timer className="w-4 h-4 shrink-0 max-[360px]:hidden" />
-              Rest
-            </button>
+                }}
+                className={`${btn.quiet} min-h-11`}
+                title={`Start a rest of ${restText(90)}`}
+              >
+                <Timer className="w-4 h-4 shrink-0 max-[360px]:hidden" />
+                Rest
+              </button>
+            )}
 
             <button
               onClick={() => {
                 setPlateCalcInitialWeight(60);
                 setShowPlateCalculator(true);
               }}
-              className={btn.quiet}
+              className={`${btn.quiet} min-h-11`}
               title="Work out which plates to load"
             >
               <Disc className="w-4 h-4 shrink-0 max-[360px]:hidden" />
               Plates
             </button>
 
-            <div ref={timerSettingsRef} className="relative">
+            <div
+              ref={timerSettingsRef}
+              className="relative"
+            >
               <button
                 type="button"
                 onClick={() => setShowTimerSettings(value => !value)}
-                className={iconBtn}
+                className={`${iconBtn} w-11 h-11`}
                 title="Workout timer auto-pause settings"
                 aria-label="Workout timer auto-pause settings"
                 aria-expanded={showTimerSettings}
@@ -1012,8 +1064,8 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
                     </label>
                     <button
                       type="button"
-                      onClick={() => setShowTimerSettings(false)}
-                      className={`${iconBtn} -mt-1 -mr-2`}
+                      onClick={closeTimerSettings}
+                      className={`${iconBtn} w-11 h-11 -mt-1 -mr-2`}
                       aria-label="Close timer settings"
                     >
                       <X className="w-4 h-4" />
@@ -1048,15 +1100,11 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
           <button
             id="finish-workout-btn"
             onClick={() => {
-              if (exercises.length === 0) {
-                setShowExerciseSelector(true);
-                return;
-              }
-              if (isGenericWorkoutName(workoutName) && exercises.length > 0) {
-                setWorkoutName(suggestWorkoutName(exercises, previousWorkouts, EXERCISES_MAP));
-              }
+              if (somethingDone && nameIsAutomatic) setWorkoutName(suggestName());
               setShowFinishModal(true);
             }}
+            disabled={exercises.length === 0}
+            title={exercises.length === 0 ? 'Add an exercise first' : undefined}
             className={`${btn.primary} order-3 sm:order-4 shrink-0`}
           >
             Finish
@@ -1073,7 +1121,7 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
             <span className="tabular-nums">
               {autoPausedForInactivity
                 ? `Clock paused after ${inactivityTimeoutMs / 60000} minutes without activity. Your workout is saved.`
-                : `Still training? The clock pauses in ${formatTime(inactivitySecondsLeft)}.`}
+                : `Still training? The clock pauses in ${clockText(inactivitySecondsLeft)}.`}
             </span>
             <div className="flex items-center gap-2 shrink-0 ml-auto">
               {autoPausedForInactivity ? (
@@ -1082,7 +1130,7 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
                 </button>
               ) : (
                 <>
-                  <button type="button" onClick={toggleWorkoutTimer} className={btn.quiet}>
+                  <button type="button" onClick={toggleWorkoutTimer} className={`${btn.quiet} min-h-11`}>
                     Pause now
                   </button>
                   <button
@@ -1116,17 +1164,18 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
             <Calendar className="w-4 h-4" />
             {dateLabel}
           </button>
-          <p className="flex gap-3 tabular-nums">
+          {/* Always its own line on a phone: it would drop there, and push the sets down, once the numbers grow */}
+          <p className="flex gap-3 max-sm:w-full tabular-nums">
             <span>
-              <strong className="font-semibold text-slate-900 dark:text-white">{stats.completedSets}</strong>{' '}
-              {stats.completedSets === 1 ? 'set' : 'sets'}
+              <strong className="font-semibold text-slate-900 dark:text-white">{summary.setsDone}</strong>{' '}
+              {summary.setsDone === 1 ? 'set' : 'sets'}
             </span>
             <span>
-              <strong className="font-semibold text-slate-900 dark:text-white">{stats.volume.toLocaleString()}</strong> kg
+              <strong className="font-semibold text-slate-900 dark:text-white">{summary.volumeKg.toLocaleString()}</strong> kg
             </span>
             <span>
-              <strong className="font-semibold text-slate-900 dark:text-white">{stats.musclesCount}</strong>{' '}
-              {stats.musclesCount === 1 ? 'muscle' : 'muscles'}
+              <strong className="font-semibold text-slate-900 dark:text-white">{summary.muscles.length}</strong>{' '}
+              {summary.muscles.length === 1 ? 'muscle' : 'muscles'}
             </span>
           </p>
         </div>
@@ -1138,23 +1187,38 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
           </div>
         )}
 
-        {exercises.map((ex, exIdx) => {
+        {exercises.flatMap((ex, exIdx) => {
           const def = EXERCISES_MAP[ex.exerciseId];
           const isBWCompatible = isBodyweightExercise(ex.exerciseId, ex.exerciseName, def?.equipment);
           const isBW = isBWCompatible ? (ex.isBodyweight ?? true) : false;
-          const prev = getPreviousPerformance(ex.exerciseId, ex.exerciseName);
-          const prevSets = Array.isArray(prev?.sets) ? prev.sets : [];
-          // Only for the "Last time" line: hints match sets by position, so they need the full list
-          const prevDone = prevSets.filter(s => s && s.completed !== false);
-          const overloadAdvice = prev && prevSets.length > 0
-            ? calculateProgressiveOverload(prevSets.map(s => ({ weightKg: s.weightKg, reps: s.reps })))
-            : null;
+          const last = lastTimes[exIdx];
+          const aim = last && aimFor({ done: last.done, equipment: def?.equipment, isBW, target: ex.target });
           const exercisePR = getExercisePR(ex.exerciseId, ex.exerciseName, isBW);
           const currentSets = Array.isArray(ex.sets) ? ex.sets : [];
           const restSeconds = ex.targetRestSeconds || 90;
+          const restChoices = [...new Set([...REST_CHOICES, restSeconds])].sort((a, b) => a - b);
+          const records = currentSets.map((set, setIdx) =>
+            set.completed
+              ? checkActiveSetPR(
+                  set, ex.exerciseId, ex.exerciseName, previousWorkouts,
+                  currentSets.slice(0, setIdx).filter(ps => ps && ps.completed)
+                )
+              : null
+          );
+          const newRecord = currentSets
+            .map((set, setIdx) => recordLine(set, records[setIdx], isBW))
+            .filter(Boolean)
+            .pop();
 
-          return (
-            <section key={ex.id || exIdx} className={`${card} p-3 sm:p-4`} aria-label={ex.exerciseName}>
+          return [
+            ...undoRows(exIdx),
+            <section
+              key={`${ex.id || exIdx}:${ex.exerciseId}`}
+              id={sectionId(ex.id)}
+              tabIndex={-1}
+              className={`${card} p-3 sm:p-4 scroll-my-32 focus-visible:outline-2 focus-visible:outline-blue-500`}
+              aria-label={ex.exerciseName}
+            >
               <div className="flex items-start gap-2">
                 <div className="min-w-0 flex-1 pl-1">
                   <h2 className="text-base font-semibold leading-snug wrap-anywhere">{ex.exerciseName}</h2>
@@ -1162,6 +1226,7 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
                     {def?.category || 'Strength'},{' '}
                     {def?.equipment ? def.equipment.replace(/_/g, ' ') : isBW ? 'bodyweight' : 'barbell'}
                   </p>
+                  {ex.target && <p className="text-sm font-medium">Target {targetText(ex.target)}</p>}
                 </div>
                 <Menu
                   label={`More options for ${ex.exerciseName}`}
@@ -1200,61 +1265,62 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
                 />
               </div>
 
-              {(prevDone.length > 0 || exercisePR) && (
-                <div className={`mt-2 px-1 space-y-0.5 text-sm tabular-nums ${muted}`}>
-                  {prevDone.length > 0 && (
-                    <p>
-                      Last time{' '}
-                      <span className="text-slate-900 dark:text-slate-200">
-                        {prevDone.map(s => {
-                          const isBWSet = isBW && (s.isBodyweight || s.weightKg === 0);
-                          if (isBWSet) {
-                            return s.weightKg > 0 ? `BW+${s.weightKg}×${s.reps}` : `BW×${s.reps}`;
-                          }
-                          return `${s.weightKg}×${s.reps}`;
-                        }).join(', ')}
-                      </span>
+              {/* The record has its own line from the start, so ticking a set never moves the rows below */}
+              <div className={`mt-2 px-1 space-y-0.5 text-sm tabular-nums ${muted}`}>
+                {last && (
+                  <p>
+                    Last time{' '}
+                    <span className="text-slate-900 dark:text-slate-200">
+                      {last.done.map(s => {
+                        const isBWSet = isBW && (s.isBodyweight || s.weightKg === 0);
+                        if (isBWSet) {
+                          return s.weightKg > 0 ? `BW+${s.weightKg}×${s.reps}` : `BW×${s.reps}`;
+                        }
+                        return `${s.weightKg}×${s.reps}`;
+                      }).join(', ')}
+                    </span>
+                  </p>
+                )}
+                <div className="sm:flex sm:gap-x-4 max-sm:space-y-0.5">
+                  <p className={`flex items-center gap-1.5 min-w-0 ${exercisePR ? recordText : ''}`}>
+                    <Trophy className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate first-letter:uppercase" title="Your personal record">
+                      {newRecord
+                        ? <><span className="max-[374px]:hidden">New </span>record {newRecord}</>
+                        : exercisePR ? `PR ${exercisePR.label}` : 'No record yet'}
+                    </span>
+                  </p>
+                  {aim && (
+                    <p className="flex items-center gap-1.5 whitespace-nowrap text-blue-700 dark:text-blue-400">
+                      <TrendingUp className="w-3.5 h-3.5 shrink-0" />
+                      Aim for {aimText(aim)}
                     </p>
                   )}
-                  <p className="flex flex-wrap gap-x-4">
-                    {exercisePR && (
-                      <span className={`inline-flex items-center gap-1.5 ${recordText}`} title="Your personal record">
-                        <Trophy className="w-3.5 h-3.5 shrink-0" />
-                        PR {exercisePR.label}
-                      </span>
-                    )}
-                    {overloadAdvice && overloadAdvice.strategy !== 'maintain_and_consolidate' && (
-                      <span className="inline-flex items-center gap-1.5 text-blue-700 dark:text-blue-400" title={overloadAdvice.badge}>
-                        <TrendingUp className="w-3.5 h-3.5 shrink-0" />
-                        Aim for {isBW && overloadAdvice.recommendedWeightKg === 0 ? 'BW' : `${overloadAdvice.recommendedWeightKg}kg`} × {overloadAdvice.recommendedReps}
-                      </span>
-                    )}
-                  </p>
                 </div>
-              )}
+              </div>
 
               {/* Sets */}
               <div className="mt-3">
                 <SetRowHeadings isBW={isBW} />
                 <div className="space-y-1.5">
                   {currentSets.map((set, setIdx) => {
-                    const priorSetsCompleted = currentSets.slice(0, setIdx).filter(ps => ps && ps.completed);
-                    const pr = set.completed
-                      ? checkActiveSetPR(set, ex.exerciseId, ex.exerciseName, previousWorkouts, priorSetsCompleted)
-                      : null;
+                    const pr = records[setIdx];
                     return (
-                      <SetRow
-                        key={set.id || setIdx}
-                        set={set}
-                        exerciseName={ex.exerciseName}
-                        isBW={isBW}
-                        prevSet={prevSets[setIdx]}
-                        record={pr?.isPR ? pr.detail || (pr.prType === 'weight' ? 'Weight PR' : 'Rep PR') : undefined}
-                        onChange={updates => handleUpdateSet(exIdx, setIdx, updates)}
-                        onRemove={() => handleRemoveSet(exIdx, setIdx)}
-                      />
+                      <React.Fragment key={set.id || setIdx}>
+                        {undoSetRows(ex, isBW, setIdx)}
+                        <SetRow
+                          set={set}
+                          exerciseName={ex.exerciseName}
+                          isBW={isBW}
+                          prevSet={hintFor(currentSets, setIdx, last?.hints || [])}
+                          record={pr?.isPR ? pr.detail || (pr.prType === 'weight' ? 'Weight PR' : 'Rep PR') : undefined}
+                          onChange={updates => handleUpdateSet(exIdx, setIdx, updates)}
+                          onRemove={() => handleRemoveSet(exIdx, setIdx)}
+                        />
+                      </React.Fragment>
                     );
                   })}
+                  {undoSetRows(ex, isBW, currentSets.length)}
                 </div>
                 <div className="mt-2 flex items-center gap-2">
                   <button type="button" onClick={() => handleAddSet(exIdx)} className={`${btn.secondary} flex-1`}>
@@ -1263,7 +1329,7 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
                   {/* The select lies over its own label, so the whole pill opens it and nothing is cut off */}
                   <span className="relative inline-flex items-center gap-1.5 min-h-11 px-3 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-sm font-medium whitespace-nowrap text-slate-700 dark:text-slate-300 transition-colors duration-150 has-[select:focus-visible]:ring-2 has-[select:focus-visible]:ring-blue-500">
                     <Timer className="w-4 h-4" />
-                    Rest {restLabel(restSeconds)}
+                    <span className="max-[374px]:sr-only">Rest</span> {restText(restSeconds)}
                     <ChevronDown className="w-3.5 h-3.5" />
                     <select
                       aria-label={`Target rest time for ${ex.exerciseName}`}
@@ -1272,16 +1338,19 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
                       className={overlaySelect}
                       title="Rest countdown after each set"
                     >
-                      {REST_CHOICES.map(sec => (
-                        <option key={sec} value={sec}>Rest {restLabel(sec)}</option>
+                      {restChoices.map(sec => (
+                        <option key={sec} value={sec}>Rest {restText(sec)}</option>
                       ))}
                     </select>
                   </span>
                 </div>
               </div>
             </section>
-          );
+          ];
         })}
+        {undoRows(exercises.length)}
+        {/* Always here, so a screen reader hears it change */}
+        <p role="status" className="sr-only">{removalNews}</p>
 
         <button
           id="add-exercise-to-workout-btn"
@@ -1308,14 +1377,14 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
         </div>
 
         <div className="flex justify-center pt-2">
-          <button type="button" onClick={() => setDiscardQuestion('asked')} className={btn.dangerQuiet}>
+          <button type="button" onClick={handleDiscard} className={btn.dangerQuiet}>
             Discard workout
           </button>
         </div>
       </main>
 
       {/* Rest countdown: at the bottom, where a thumb reaches it between sets */}
-      {restIsOn && (
+      {restTimerSeconds !== null && (
         <div
           className="sticky bottom-0 z-30 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-700 px-3 sm:px-6 -mb-[var(--safe-area-bottom)] pb-[max(0.5rem,var(--safe-area-bottom))] shadow-[0_-8px_24px_rgb(2_6_23/0.18)]"
           role="group"
@@ -1324,21 +1393,23 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
           <div className="max-w-3xl mx-auto">
             <div className="h-1 -mx-3 sm:mx-0 bg-slate-200 dark:bg-slate-800 overflow-hidden" aria-hidden="true">
               <div
-                className={`h-full origin-left transition-transform duration-250 ease-linear ${restCompletedNotice ? 'bg-emerald-500' : 'bg-blue-600'}`}
+                className={`h-full origin-left transition-transform duration-250 ease-linear ${restOver ? 'bg-emerald-500' : 'bg-blue-600'}`}
                 style={{
-                  transform: `scaleX(${restCompletedNotice ? 1 : Math.min(1, (restTimerSeconds || 0) / Math.max(1, restTimerTotal))})`
+                  transform: `scaleX(${restOver ? 1 : Math.min(1, (restTimerSeconds || 0) / Math.max(1, restTimerTotal))})`
                 }}
               />
             </div>
             <div className="flex items-center gap-1 sm:gap-2 pt-2">
-              {restCompletedNotice ? (
+              {restOver ? (
                 <p role="status" className="flex-1 min-w-0 flex items-center gap-2 pl-1 text-sm font-semibold text-emerald-700 dark:text-emerald-400">
                   <Check className="w-5 h-5 shrink-0" />
-                  Rest over, next set
+                  Rest is over
                 </p>
               ) : (
                 <>
                   <button
+                    id="pause-rest-btn"
+                    type="button"
                     onClick={toggleRestPause}
                     className={`${iconBtn} w-11 h-11`}
                     title={isRestPaused ? 'Resume rest countdown' : 'Pause rest countdown'}
@@ -1347,34 +1418,42 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
                     {isRestPaused ? <Play className="w-5 h-5 fill-current" /> : <Pause className="w-5 h-5" />}
                   </button>
                   <p className="flex-1 min-w-0 leading-none">
-                    <span className="text-2xl font-bold tabular-nums">{formatTime(restTimerSeconds || 0)}</span>
+                    <span className="text-2xl font-bold tabular-nums">{clockText(restTimerSeconds || 0)}</span>
                     <span className={`ml-2 text-sm ${muted}`}>{isRestPaused ? 'Paused' : 'Rest'}</span>
                   </p>
                 </>
               )}
               <button onClick={() => addRestSeconds(30)} className={`${btn.secondary} px-3`} title="Add 30 seconds">
-                +30s
+                +30 s
               </button>
-              <button onClick={dismissRestTimer} className={`${btn.quiet} min-h-11`} title="Dismiss rest countdown">
-                {restCompletedNotice ? 'Close' : 'Skip'}
+              <button
+                type="button"
+                onClick={() => {
+                  restFocusRef.current = 'start-rest-btn';
+                  dismissRestTimer();
+                }}
+                className={`${btn.quiet} min-h-11`}
+                title="Dismiss rest countdown"
+              >
+                {restOver ? 'Close' : 'Skip'}
               </button>
             </div>
-            <div className="mt-1.5 grid grid-cols-6 gap-1">
+            <div className="mt-1.5 grid grid-cols-7 gap-1">
               {REST_CHOICES.map(sec => {
-                const on = restTimerTotal === sec && !restCompletedNotice;
+                const on = restTimerTotal === sec && !restOver;
                 return (
                   <button
                     key={sec}
                     onClick={() => startRestTimer(sec)}
                     aria-pressed={on}
-                    className={`min-h-10 rounded-lg text-sm font-medium tabular-nums transition-colors duration-150 cursor-pointer ${
+                    className={`min-h-11 rounded-lg text-sm max-sm:text-xs leading-tight font-medium tabular-nums transition-colors duration-150 cursor-pointer ${
                       on
                         ? 'bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-400'
                         : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
                     }`}
-                    title={`Start a rest of ${sec >= 120 ? `${sec / 60} minutes` : `${sec} seconds`}`}
+                    title={`Start a rest of ${restText(sec)}`}
                   >
-                    {restLabel(sec)}
+                    {restLines(sec)}
                   </button>
                 );
               })}
@@ -1419,33 +1498,67 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
         </Modal>
       )}
 
-      {showFinishModal && (
+      {showFinishModal && !somethingDone && (
+        <Modal
+          title="No sets marked done"
+          description="Tap the check mark on the sets you did, then finish. Nothing you typed is lost."
+          dismissible
+          onClose={() => setShowFinishModal(false)}
+          footer={
+            // Discard is not where the next window has its own Discard, so a double tap can't answer that one
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowFinishModal(false);
+                  setDiscardQuestion('asked');
+                }}
+                className={`${btn.dangerQuiet} min-h-11 flex-1`}
+              >
+                Discard
+              </button>
+              <button type="button" onClick={() => setShowFinishModal(false)} className={`${btn.primary} flex-1`}>
+                Keep training
+              </button>
+            </div>
+          }
+        />
+      )}
+
+      {showFinishModal && somethingDone && (
         <Modal
           title="Finish workout"
           dismissible
           closeDisabled={isSavingWorkout}
           onClose={() => setShowFinishModal(false)}
           footer={
-            <div className="flex gap-2">
-              <button onClick={() => setShowFinishModal(false)} disabled={isSavingWorkout} className={`${btn.secondary} flex-1`}>
-                Keep training
-              </button>
-              <button
-                id="confirm-finish-workout-btn"
-                onClick={handleCompleteWorkout}
-                disabled={isSavingWorkout}
-                className={`${btn.primary} flex-1`}
-              >
-                {isSavingWorkout ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    Saving...
+            <>
+              {saveError && (
+                <p role="alert" className="mb-3 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-800 dark:text-rose-200 text-sm">
+                  {saveError}
+                </p>
+              )}
+              <div className="flex gap-2">
+                <button onClick={() => setShowFinishModal(false)} disabled={isSavingWorkout} className={`${btn.secondary} flex-1`}>
+                  Keep training
+                </button>
+                <button
+                  id="confirm-finish-workout-btn"
+                  onClick={handleCompleteWorkout}
+                  disabled={isSavingWorkout}
+                  className={`${btn.primary} flex-1`}
+                >
+                  {isSavingWorkout ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Saving...
                   </>
                 ) : (
                   'Save workout'
                 )}
               </button>
             </div>
+            </>
           }
         >
           <label htmlFor="finish-workout-name" className={label}>Name</label>
@@ -1455,7 +1568,7 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
               type="text"
               value={workoutName}
               disabled={isSavingWorkout}
-              onChange={e => setWorkoutName(e.target.value)}
+              onChange={e => typeName(e.target.value)}
               className={field}
               placeholder="For example, chest and back"
             />
@@ -1463,7 +1576,10 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
               <button
                 type="button"
                 disabled={isSavingWorkout}
-                onClick={() => setWorkoutName(suggestWorkoutName(exercises, previousWorkouts, EXERCISES_MAP))}
+                onClick={() => {
+                  setWorkoutName(suggestName());
+                  setNameTyped(false);
+                }}
                 className={btn.secondary}
                 title="Name it after the muscles you trained"
               >
@@ -1473,23 +1589,20 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
           </div>
 
           <dl className="mt-4 divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-            {[
-              ['Date', dateLabel],
-              ['Sets done', String(stats.completedSets)],
-              ['Weight lifted', `${stats.volume.toLocaleString()} kg`]
-            ].map(([name, value]) => (
-              <div key={name} className="flex justify-between gap-4 py-2.5">
-                <dt className={muted}>{name}</dt>
-                <dd className="font-semibold tabular-nums text-right">{value}</dd>
+            {finishRows.map(({ name, value, lines, warn }) => (
+              <div key={name} className="py-2.5">
+                <div className="flex justify-between gap-4">
+                  <dt className={`shrink-0 ${warn ? 'text-amber-700 dark:text-amber-400' : muted}`}>{name}</dt>
+                  <dd className={`font-semibold tabular-nums text-right ${warn ? 'text-amber-700 dark:text-amber-400' : ''}`}>
+                    {value}
+                  </dd>
+                </div>
+                {lines?.map((line, i) => (
+                  <dd key={i} className={`mt-1 tabular-nums ${recordText}`}>{line}</dd>
+                ))}
               </div>
             ))}
           </dl>
-
-          {saveError && (
-            <p role="alert" className="mt-3 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-800 dark:text-rose-200 text-sm">
-              {saveError}
-            </p>
-          )}
         </Modal>
       )}
 
@@ -1531,8 +1644,7 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
                 type="button"
                 onClick={() => {
                   setDiscardQuestion(null);
-                  clearActiveWorkoutSession(ownerId, workoutIdRef.current);
-                  onCancelWorkout();
+                  discardNow();
                 }}
                 className={`${btn.danger} flex-1`}
               >

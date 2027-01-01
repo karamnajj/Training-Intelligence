@@ -431,7 +431,7 @@ describe('F23 coach insight', () => {
   it('no workouts: greets by name and goal', () => {
     const i = insight([]);
     expect(i.title).toContain('Alice');
-    expect(i.badge).toContain('Strength');
+    expect(i.badge).toContain('Get stronger');
   });
   it('new record: mentions the new weight', () => {
     const i = insight([recent(2, 120), recent(100, 60), recent(200, 60)]);

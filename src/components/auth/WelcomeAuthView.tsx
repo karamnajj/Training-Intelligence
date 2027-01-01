@@ -4,6 +4,7 @@ import { api } from '../../lib/api';
 import { AuthUser, MuscleExposureData, MuscleFreshnessState, MuscleId, UserProfile } from '../../types';
 import { signInWithGoogle } from '../../lib/firebase';
 import { formatAthleteName } from '../../lib/nameUtils';
+import { GOALS, TRAINING_DAYS } from '../../lib/profileChoices';
 import { BodyMapSVG } from '../bodymap/BodyMapSVG';
 import { btn, card, iconBtn, muted, segment, segments } from '../ui/styles';
 import { GoogleButton, Notice, SelectField, TextField } from './authParts';
@@ -42,9 +43,8 @@ export function WelcomeAuthView({ onAuthSuccess, isDarkMode, onToggleTheme }: We
   const [newPassword, setNewPassword] = useState('');
   const [needsNewPassword, setNeedsNewPassword] = useState(false);
   const [username, setUsername] = useState('');
-  const [primaryGoal, setPrimaryGoal] = useState<'hypertrophy' | 'strength' | 'endurance' | 'recomp'>('hypertrophy');
+  const [primaryGoal, setPrimaryGoal] = useState<UserProfile['primaryGoal']>('hypertrophy');
   const [experienceLevel, setExperienceLevel] = useState<'beginner' | 'intermediate' | 'advanced'>('intermediate');
-  const [weightUnit, setWeightUnit] = useState<'kg' | 'lbs'>('kg');
   const [trainingDaysPerWeek, setTrainingDaysPerWeek] = useState(4);
 
   const [isLoading, setIsLoading] = useState(false);
@@ -133,8 +133,7 @@ export function WelcomeAuthView({ onAuthSuccess, isDarkMode, onToggleTheme }: We
         password: password.trim(),
         primaryGoal,
         experienceLevel,
-        trainingDaysPerWeek,
-        weightUnit
+        trainingDaysPerWeek
       });
       onAuthSuccess(res.user, res.profile);
     } catch (err: any) {
@@ -171,7 +170,7 @@ export function WelcomeAuthView({ onAuthSuccess, isDarkMode, onToggleTheme }: We
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-8 py-6 sm:py-10 grid lg:grid-cols-[minmax(0,1fr)_15rem_25rem] items-center content-start lg:content-center gap-x-10 gap-y-6">
         <div className="max-w-md mx-auto lg:mx-0 w-full">
           <h1 className="text-2xl font-bold tracking-tight text-balance">Know what to train today</h1>
-          <p className={`mt-2 text-base leading-relaxed ${muted}`}>
+          <p className={`mt-2 text-base leading-relaxed text-pretty ${muted}`}>
             Log your workouts, see which muscles have recovered, and get a plan built from your own training.
           </p>
           <ul className="max-lg:hidden mt-6 divide-y divide-slate-200 dark:divide-slate-800 text-sm">
@@ -229,12 +228,12 @@ export function WelcomeAuthView({ onAuthSuccess, isDarkMode, onToggleTheme }: We
 
           {tab === 'signin' && (
             <>
-              <form onSubmit={handleSignIn} className="mt-5" autoComplete="off">
+              <form onSubmit={handleSignIn} className="mt-5">
                 <TextField
                   label="Email"
                   type="email"
                   name="login_email"
-                  autoComplete="off"
+                  autoComplete="email"
                   required
                   value={email}
                   onChange={e => {
@@ -289,12 +288,12 @@ export function WelcomeAuthView({ onAuthSuccess, isDarkMode, onToggleTheme }: We
           )}
 
           {tab === 'signup' && (
-            <form onSubmit={handleSignUp} className="mt-5 space-y-4" autoComplete="off">
+            <form onSubmit={handleSignUp} className="mt-5 space-y-4">
               <TextField
                 label="Name"
                 type="text"
                 name="signup_name"
-                autoComplete="off"
+                autoComplete="name"
                 required
                 value={username}
                 onChange={e => setUsername(e.target.value)}
@@ -303,7 +302,7 @@ export function WelcomeAuthView({ onAuthSuccess, isDarkMode, onToggleTheme }: We
                 label="Email"
                 type="email"
                 name="signup_email"
-                autoComplete="off"
+                autoComplete="email"
                 required
                 value={email}
                 onChange={e => {
@@ -313,6 +312,7 @@ export function WelcomeAuthView({ onAuthSuccess, isDarkMode, onToggleTheme }: We
               />
               <TextField
                 label="Password"
+                hint="At least 6 characters"
                 type="password"
                 name="signup_password"
                 autoComplete="new-password"
@@ -321,27 +321,23 @@ export function WelcomeAuthView({ onAuthSuccess, isDarkMode, onToggleTheme }: We
                 onChange={e => setPassword(e.target.value)}
               />
               <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-3">
-                <SelectField label="Goal" value={primaryGoal} onChange={e => setPrimaryGoal(e.target.value as any)}>
-                  <option value="hypertrophy">Build muscle</option>
-                  <option value="strength">Get stronger</option>
-                  <option value="endurance">Endurance</option>
-                  <option value="recomp">Lose fat, keep muscle</option>
+                <SelectField label="Goal" value={primaryGoal} onChange={e => setPrimaryGoal(e.target.value as UserProfile['primaryGoal'])}>
+                  {GOALS.map(([id, text]) => (
+                    <option key={id} value={id}>{text}</option>
+                  ))}
                 </SelectField>
                 <SelectField label="Experience" value={experienceLevel} onChange={e => setExperienceLevel(e.target.value as any)}>
                   <option value="beginner">Under 1 year</option>
                   <option value="intermediate">1 to 3 years</option>
                   <option value="advanced">Over 3 years</option>
                 </SelectField>
-                <SelectField label="Days a week" value={trainingDaysPerWeek} onChange={e => setTrainingDaysPerWeek(Number(e.target.value))}>
-                  <option value={3}>3 days</option>
-                  <option value={4}>4 days</option>
-                  <option value={5}>5 days</option>
-                  <option value={6}>6 days</option>
-                </SelectField>
-                <SelectField label="Weight in" value={weightUnit} onChange={e => setWeightUnit(e.target.value as any)}>
-                  <option value="kg">Kilograms</option>
-                  <option value="lbs">Pounds</option>
-                </SelectField>
+                <div className="min-[360px]:col-span-2">
+                  <SelectField label="Days a week" value={trainingDaysPerWeek} onChange={e => setTrainingDaysPerWeek(Number(e.target.value))}>
+                    {TRAINING_DAYS.map(d => (
+                      <option key={d} value={d}>{d} {d === 1 ? 'day' : 'days'}</option>
+                    ))}
+                  </SelectField>
+                </div>
               </div>
               <button type="submit" disabled={isLoading} className={`${btn.primary} w-full`}>
                 {isLoading ? 'Creating account...' : 'Create account'}

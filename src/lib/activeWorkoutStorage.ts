@@ -24,6 +24,10 @@ export interface ActiveWorkoutSession {
   restEndTimestamp: number | null;
   isRestPaused: boolean;
   restPausedRemaining: number | null;
+  /** The set whose Done started this rest; missing or null for a rest started by hand or by an older version */
+  restSetId?: string | null;
+  /** The user typed the name, so it is never replaced by a suggested one */
+  nameTyped?: boolean;
   updatedAt: number;
 }
 
@@ -104,14 +108,50 @@ function writeJson(key: string, value: unknown): boolean {
   }
 }
 
-function readSession(key: string): ActiveWorkoutSession | null {
-  try {
-    const session = JSON.parse(localStorage.getItem(key) || 'null');
-    return session && typeof session === 'object' && session.id ? session : null;
-  } catch (err) {
-    console.warn('Failed to parse active workout session:', err);
-    return null;
-  }
+/**
+ * Sessions the browser refused to store, as text. They last until the page is closed, so leaving
+ * the workout screen doesn't bring back an older copy with fewer sets.
+ */
+const refusedSessions = new Map<string, string>();
+
+function writeSession(key: string, session: ActiveWorkoutSession): boolean {
+  const stored = writeJson(key, session);
+  if (stored) refusedSessions.delete(key);
+  else refusedSessions.set(key, JSON.stringify(session));
+  return stored;
+}
+
+function removeSession(key: string): void {
+  refusedSessions.delete(key);
+  localStorage.removeItem(key);
+}
+
+/** The newest copy, and whether that one is really on the device */
+function readCopies(key: string): { session: ActiveWorkoutSession | null; onDevice: boolean } {
+  const parse = (read: () => string | null | undefined): ActiveWorkoutSession | null => {
+    try {
+      const session = JSON.parse(read() || 'null');
+      return session && typeof session === 'object' && session.id ? session : null;
+    } catch (err) {
+      console.warn('Failed to parse active workout session:', err);
+      return null;
+    }
+  };
+  const stored = parse(() => localStorage.getItem(key));
+  const refused = parse(() => refusedSessions.get(key));
+  // Another tab may have stored a newer one since
+  const newer = refused && (refused.updatedAt || 0) >= (stored?.updatedAt || 0);
+  return newer ? { session: refused, onDevice: false } : { session: stored, onDevice: true };
+}
+
+const readSession = (key: string): ActiveWorkoutSession | null => readCopies(key).session;
+
+/**
+ * False while the newest copy of a workout in progress, anyone's, is only in memory: a reload would
+ * lose it. getActiveWorkoutSession returns such a copy too, so it is no proof that it is stored.
+ */
+export function allSessionsStored(): boolean {
+  return [...refusedSessions.keys()].every(key => readCopies(key).onDevice);
 }
 
 /**
@@ -127,24 +167,24 @@ export function getActiveWorkoutSession(...owner: [] | [ownerId: string | null |
   if (!session || (ownerId && session.userId !== ownerId)) return null;
   const now = Date.now();
   if (session.updatedAt && now - session.updatedAt > MAX_SESSION_AGE_MS && !hasEnteredSet(session)) {
-    localStorage.removeItem(key);
+    removeSession(key);
     return null;
   }
   const recovered = pauseSessionIfInactive(session, now);
-  if (recovered !== session) writeJson(key, recovered);
+  if (recovered !== session) writeSession(key, recovered);
   return recovered;
 }
 
 /** Saves to the place of the person the session belongs to, whoever is signed in by now. */
 export function saveActiveWorkoutSession(session: ActiveWorkoutSession): void {
   session.updatedAt = Date.now();
-  writeJson(session.userId ? slotKey(session.userId) : ACTIVE_WORKOUT_STORAGE_KEY, session);
+  writeSession(session.userId ? slotKey(session.userId) : ACTIVE_WORKOUT_STORAGE_KEY, session);
 }
 
 /** Removes the owner's workout in progress; with a workout id, only if it is still that one. */
 export function clearActiveWorkoutSession(ownerId: string, workoutId?: string): void {
   try {
-    if (!workoutId || readSession(slotKey(ownerId))?.id === workoutId) localStorage.removeItem(slotKey(ownerId));
+    if (!workoutId || readSession(slotKey(ownerId))?.id === workoutId) removeSession(slotKey(ownerId));
   } catch (err) {
     console.warn('Failed to clear active workout session:', err);
   }
@@ -167,7 +207,7 @@ function giveTo(ownerId: string, session: ActiveWorkoutSession): boolean {
   const existing = readSession(slotKey(ownerId));
   if (existing && existing.id !== session.id) return false;
   const kept = existing ? fullerCopy(existing, session) : session;
-  return writeJson(slotKey(ownerId), { ...kept, userId: ownerId });
+  return writeSession(slotKey(ownerId), { ...kept, userId: ownerId });
 }
 
 function readUnassigned(): Record<string, ActiveWorkoutSession> {
@@ -244,6 +284,50 @@ export function computeCurrentElapsedSeconds(session: ActiveWorkoutSession, now 
   const cutoff = Math.min(now, lastActivityAt + timeoutMs);
   const currentSlice = Math.max(0, Math.floor((cutoff - session.lastResumedAt) / 1000));
   return accumulated + currentSlice;
+}
+
+// ---------------------------------------------------------------------------
+// Rest between sets
+// ---------------------------------------------------------------------------
+
+/** Whole seconds of rest left, running or paused. Null: no rest. 0: the rest is over. */
+export function restLeftSeconds(session: ActiveWorkoutSession, now = Date.now()): number | null {
+  if (session.isRestPaused) {
+    const left = Math.ceil(Number(session.restPausedRemaining || session.restTimerSeconds) || 0);
+    return left > 0 ? left : null;
+  }
+  if (session.restEndTimestamp) return Math.max(0, Math.ceil((session.restEndTimestamp - now) / 1000));
+  return session.restTimerSeconds === 0 ? 0 : null;
+}
+
+const REST_ALARMS_KEY = 'training_intel_rest_alarms';
+const PAGE_OPENED_AT = Date.now();
+/** Also kept here, so there is one signal per rest when storage is blocked */
+const claimedAlarms = new Set<string>();
+
+function readClaimedAlarms(): string[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem(REST_ALARMS_KEY) || '[]');
+    return Array.isArray(saved) ? saved : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * True exactly once when a rest has run out: whoever gets true gives the sound or vibration. It
+ * stays claimed over a reload and in other tabs. A rest that ended while the page was closed gives
+ * no late signal. Extending or resuming a rest gives it a new end, and so its own signal.
+ */
+export function claimRestAlarm(session: ActiveWorkoutSession, now = Date.now()): boolean {
+  const end = session.restEndTimestamp;
+  if (!end || session.isRestPaused || now < end || end < PAGE_OPENED_AT) return false;
+  const rest = `${session.id}:${end}`;
+  const saved = readClaimedAlarms();
+  if (claimedAlarms.has(rest) || saved.includes(rest)) return false;
+  claimedAlarms.add(rest);
+  writeJson(REST_ALARMS_KEY, [...saved, rest].slice(-20));
+  return true;
 }
 
 export function sessionToPartialWorkout(session: ActiveWorkoutSession): Partial<Workout> {

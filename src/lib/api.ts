@@ -18,6 +18,7 @@ import {
   AuthResponse,
   AuthUser,
   AIMessage,
+  PlanRequest,
   TrainingDataArchive
 } from '../types';
 import {
@@ -287,12 +288,19 @@ function readPending(): Record<string, PendingWorkout> {
   }
 }
 
-function writePending(map: Record<string, PendingWorkout>) {
+/** False if this device couldn't keep it. What was stored before is then still there. */
+function writePending(map: Record<string, PendingWorkout>): boolean {
   try {
-    if (Object.keys(map).length === 0) localStorage.removeItem(PENDING_KEY);
-    else localStorage.setItem(PENDING_KEY, JSON.stringify(map));
+    if (Object.keys(map).length === 0) {
+      localStorage.removeItem(PENDING_KEY);
+      return true;
+    }
+    const text = JSON.stringify(map);
+    localStorage.setItem(PENDING_KEY, text);
+    return localStorage.getItem(PENDING_KEY) === text;
   } catch (err) {
     console.warn('[Sync] Could not keep a retry copy on this device:', err);
+    return false;
   }
 }
 
@@ -339,8 +347,13 @@ function forgetPending(uid: string, workoutId?: string): void {
   for (const [key, w] of pendingFor(uid)) {
     if (workoutId === undefined || cloud.toSafeId(w.id) === cloud.toSafeId(workoutId)) delete pending[key];
   }
-  if (workoutId === undefined) confirmedInCloud.clear();
-  else confirmedInCloud.delete(confirmedKey(uid, workoutId));
+  if (workoutId === undefined) {
+    confirmedInCloud.clear();
+    newestSave.clear();
+  } else {
+    confirmedInCloud.delete(confirmedKey(uid, workoutId));
+    newestSave.delete(confirmedKey(uid, workoutId));
+  }
   writePending(pending);
   emitSyncState();
   pendingDroppedListeners.forEach(l => l());
@@ -372,8 +385,20 @@ function dropDeletedElsewhere(uid: string, key: string, savedAt: string | undefi
   syncErrorListeners.forEach(l => l(msg));
 }
 
+/** The latest upload of each workout that this tab is still waiting for */
+const uploads = new Map<string, Promise<unknown>>();
+
 /** Writes one pending copy and settles it once the cloud has answered. */
-async function uploadPending(uid: string, key: string, entry: PendingWorkout): Promise<Workout> {
+function uploadPending(uid: string, key: string, entry: PendingWorkout): Promise<Workout> {
+  const id = confirmedKey(uid, entry.id);
+  const run: Promise<Workout> = sendPending(uid, key, entry).finally(() => {
+    if (uploads.get(id) === run) uploads.delete(id);
+  });
+  uploads.set(id, run);
+  return run;
+}
+
+async function sendPending(uid: string, key: string, entry: PendingWorkout): Promise<Workout> {
   const { pendingSavedAt, cloudConfirmed, ...workout } = entry;
   try {
     const saved = await cloud.saveWorkout(uid, workout, Boolean(cloudConfirmed));
@@ -387,7 +412,113 @@ async function uploadPending(uid: string, key: string, entry: PendingWorkout): P
   }
 }
 
-function cloudSaveWorkout(uid: string, workout: Workout): Promise<Workout> {
+/** The latest save of each workout in this tab, so an older one that is still under way gives way to it. */
+const newestSave = new Map<string, object>();
+
+const CONFIRM_LIMIT_MS = 8_000;
+const EARLIER_CHANGE_LIMIT_MS = 4_000;
+
+/**
+ * Resolves once no earlier change to this workout can still go out from this device, and throws if
+ * that can't be known. The time of the cloud's copy is no proof: another device's clock may be ahead.
+ */
+async function earlierChangesDone(uid: string, id: string): Promise<void> {
+  const problem = (code: string) => Object.assign(new Error('An earlier change may still upload'), { code });
+  const queueEmpty = async () => {
+    try {
+      await waitForPendingWrites(db);
+    } catch {
+      throw problem('queue-stopped');
+    }
+  };
+  const answered = async () => {
+    // A retry or upload that has started may not have reached Firestore's queue yet. If Firestore
+    // has stopped these never answer, so ask it at the same time: then it throws at once.
+    const started = async () => {
+      if (pendingRetry?.uid === uid) await pendingRetry.run;
+      await uploads.get(id)?.catch(() => {});
+    };
+    await Promise.all([started(), queueEmpty()]);
+    await queueEmpty();
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      // Firestore may have stopped while we waited: then this throws, and only a reload helps
+      queueEmpty().catch(reject);
+      timer = setTimeout(() => reject(problem('earlier-change')), 100);
+    }, EARLIER_CHANGE_LIMIT_MS);
+  });
+  try {
+    await Promise.race([answered(), limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * For a workout this device can't keep a copy of. Resolves only once the cloud has it, and rejects
+ * after a time limit: then nothing here would try again, so whoever asked must keep the workout.
+ * Never uses Firestore's own queue, which stops when the browser refuses localStorage.
+ * older: the copy of an earlier change to it that is still kept here, if any.
+ */
+async function saveConfirmed(uid: string, key: string, entry: PendingWorkout, older?: PendingWorkout): Promise<void> {
+  const { pendingSavedAt, cloudConfirmed, ...workout } = entry;
+  const id = confirmedKey(uid, workout.id);
+  const save = {};
+  newestSave.set(id, save);
+  const replaced = () => newestSave.get(id) !== save;
+  let expired = false;
+
+  const run = async () => {
+    if (older) await earlierChangesDone(uid, id);
+    await cloud.saveWorkoutDirect(uid, workout, {
+      mustExist: Boolean(cloudConfirmed),
+      notBefore: older?.pendingSavedAt,
+      check: () => {
+        if (expired || replaced() || auth.currentUser?.uid !== uid) throw new Error('No longer wanted');
+      }
+    });
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      expired = true;
+      reject(new Error('No answer in time'));
+    }, CONFIRM_LIMIT_MS);
+  });
+
+  try {
+    await Promise.race([run(), limit]);
+    noteConfirmed(uid, [workout.id]);
+    if (older) settlePending(key, older.pendingSavedAt);
+  } catch (err: any) {
+    // Saved again or deleted meanwhile: that is what counts now, and it reports for itself
+    if (replaced()) return;
+    if (cloudConfirmed && err?.code === 'not-found') {
+      dropDeletedElsewhere(uid, key, older?.pendingSavedAt, workout);
+      return;
+    }
+    console.error('[Sync] Not confirmed, and no copy on this device:', err);
+    // Firestore has stopped until the page is loaded again, so on this page it can never finish
+    const stopped = err?.code === 'queue-stopped';
+    const next = stopped ? 'Finish any workout in progress and reload the page' : 'Check your connection and keep this page open';
+    const why =
+      stopped || err?.code === 'earlier-change'
+        ? 'an earlier change to it is still waiting to upload'
+        : err?.code === 'permission-denied'
+          ? 'the cloud refused it'
+          : "the cloud didn't confirm it";
+    throw Object.assign(new Error(`${why}, and this device can't keep a copy. ${next}`), {
+      name: 'NotKeptError'
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** kept: a copy stays on this device until the cloud has it, so nobody has to wait for `answer`. */
+function cloudSaveWorkout(uid: string, workout: Workout): { kept: boolean; answer: Promise<unknown> } {
   const key = `${uid}:${workout.id}`;
   const pending = readPending();
   const entry: PendingWorkout = {
@@ -396,8 +527,11 @@ function cloudSaveWorkout(uid: string, workout: Workout): Promise<Workout> {
     // After a reload only the copy being replaced may still know this.
     cloudConfirmed: confirmedInCloud.has(confirmedKey(uid, workout.id)) || Boolean(pending[key]?.cloudConfirmed)
   };
-  writePending({ ...pending, [key]: entry });
-  return uploadPending(uid, key, entry);
+  if (!writePending({ ...pending, [key]: entry })) {
+    return { kept: false, answer: saveConfirmed(uid, key, entry, readPending()[key]) };
+  }
+  newestSave.set(confirmedKey(uid, workout.id), {});
+  return { kept: true, answer: uploadPending(uid, key, entry) };
 }
 
 /** Retries one leftover save, unless the cloud already has this copy or a newer one, or it was deleted. */
@@ -1203,6 +1337,7 @@ export const api = {
 
   // ----- Workouts -----------------------------------------------------------
 
+  /** Answers at once if this device keeps a copy; otherwise only when the cloud has it. Throws if neither. */
   async saveWorkout(workout: Workout): Promise<Workout> {
     if (!isGenuineWorkout(workout)) {
       throw new Error('Invalid workout session: must have an exercises array and timing.');
@@ -1214,7 +1349,9 @@ export const api = {
       return w;
     }
     const uid = requireUid();
-    background(cloudSaveWorkout(uid, workout), `workout "${workout.name || 'session'}"`);
+    const { kept, answer } = cloudSaveWorkout(uid, workout);
+    if (kept) background(answer, `workout "${workout.name || 'session'}"`);
+    else await track(answer);
     return { ...workout, id: cloud.toSafeId(workout.id), userId: uid };
   },
 
@@ -1264,7 +1401,12 @@ export const api = {
     if (result === true) return { success: true, message: 'Everything is saved to the cloud.' };
     return result === 'timeout' || isOffline()
       ? { success: false, message: 'Saved on this device. It will upload automatically when you are back online.' }
-      : { success: false, message: "Some changes couldn't be saved to the cloud. Finished workouts are kept on this device and will be tried again." };
+      : {
+          success: false,
+          message: Object.keys(readPending()).length > 0
+            ? "Some changes couldn't be saved to the cloud. Finished workouts are kept on this device and will be tried again."
+            : "Some changes couldn't be saved to the cloud. Finish any workout in progress, then reload the page."
+        };
   },
 
   // ----- Templates ----------------------------------------------------------
@@ -1416,19 +1558,21 @@ export const api = {
     message: string,
     conversationHistory: any[] = []
   ): Promise<{ reply: string; referencedMuscles?: MuscleId[]; suggestedActions?: string[] }> {
+    // Older versions saved "I couldn't reach the coach" as an answer of the coach, and on Retry the
+    // message itself is already the last one
+    const history = conversationHistory.filter(m => m && !String(m.id).startsWith('msg_err_'));
+    const last = history[history.length - 1];
+    if (last?.sender === 'user' && last.text === message) history.pop();
     return callServer('/ai/chat', {
       message,
-      conversationHistory: conversationHistory.slice(-20),
+      conversationHistory: history.slice(-20),
       context: aiContext()
     });
   },
 
-  async generateAIWorkout(params: {
-    focus?: string;
-    durationMinutes?: number;
-    equipment?: string;
-  }): Promise<AIWorkoutPlan> {
-    return callServer('/ai/workout', { ...params, context: aiContext() });
+  async generateAIWorkout({ exactDuration, ...params }: Partial<PlanRequest>): Promise<AIWorkoutPlan> {
+    const plan: AIWorkoutPlan = await callServer('/ai/workout', { ...params, context: aiContext() });
+    return exactDuration && params.durationMinutes ? { ...plan, durationMinutes: params.durationMinutes } : plan;
   },
 
   async getChatHistory(): Promise<AIMessage[]> {

@@ -1,11 +1,18 @@
-import React, { useState, useMemo } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Workout, WorkoutExercise, WorkoutSet, Exercise, MuscleId } from '../../types';
 import { EXERCISES_MAP, isBodyweightExercise } from '../../lib/exerciseDatabase';
 import { ExerciseSelectorModal } from '../workout/ExerciseSelectorModal';
 import { Plus, Trash2, Trophy } from 'lucide-react';
 import { SetRow, SetRowHeadings } from '../workout/SetRow';
-import { countSets, withoutSet } from '../workout/removeSets';
+import { RemovedSet, countSets, removeSet, undoRemoveSet } from '../workout/removeSets';
+import { RemovedExercise, removeExercise, restoreIndex, undoRemove } from '../workout/removeExercise';
+import { UndoRow } from '../workout/UndoRow';
+import { exerciseVolumeKg } from '../../lib/workoutCounts';
 import { Modal } from '../ui/Modal';
+import { useDiscardQuestion } from '../ui/useDiscardQuestion';
+import { kg } from '../ui/format';
+import { editedTimes } from './editedTimes';
+import { exercisesToSave, isUntouched, openExercises } from './storedSets';
 import { btn, field, iconBtn, label, muted, recordText, sectionTitle } from '../ui/styles';
 
 interface EditWorkoutModalProps {
@@ -15,6 +22,29 @@ interface EditWorkoutModalProps {
   onDeleteWorkout?: (id: string) => void;
   previousWorkouts?: Workout[];
 }
+
+const sectionId = (exercise: WorkoutExercise) => `edit-exercise-${exercise.id}`;
+const undoExerciseId = (item: RemovedExercise) => `edit-undo-${item.exercise.id}`;
+const undoSetId = (item: RemovedSet) => `edit-undo-${item.exerciseId}-${item.set.id}`;
+
+/** Where a removed set belongs now: just below the last set that was above it */
+const placeOf = (sets: WorkoutSet[], item: RemovedSet) =>
+  sets.reduce((place, s, i) => (item.aboveIds.includes(s.id) ? i + 1 : place), 0);
+
+/** What the window shows of an exercise. Two that give the same text look the same to the person editing. */
+const shownValues = (ex: WorkoutExercise) =>
+  JSON.stringify([
+    ex.exerciseId,
+    ex.exerciseName,
+    ex.isBodyweight ?? true,
+    (ex.sets || []).map(s => [
+      s.type || 'normal',
+      Number(s.weightKg) || 0,
+      Number(s.reps) || 0,
+      Boolean(s.completed),
+      s.isBodyweight ?? ex.isBodyweight ?? true
+    ])
+  ]);
 
 export const EditWorkoutModal: React.FC<EditWorkoutModalProps> = ({
   workout,
@@ -36,44 +66,43 @@ export const EditWorkoutModal: React.FC<EditWorkoutModalProps> = ({
   };
 
   const [workoutName, setWorkoutName] = useState(workout.name || 'Workout');
-  const [dateTimeLocal, setDateTimeLocal] = useState(
-    getInitialDateTimeLocal(workout.startedAt || workout.completedAt)
-  );
-  const [durationMinutes, setDurationMinutes] = useState(
-    Math.max(5, Math.round((workout.durationSeconds || 3600) / 60))
-  );
+  const [shownTimes] = useState(() => ({
+    dateTimeLocal: getInitialDateTimeLocal(workout.startedAt || workout.completedAt),
+    minutes: Math.max(5, Math.round((workout.durationSeconds || 3600) / 60))
+  }));
+  const [dateTimeLocal, setDateTimeLocal] = useState(shownTimes.dateTimeLocal);
+  const [durationMinutes, setDurationMinutes] = useState(shownTimes.minutes);
   const [workoutNotes, setWorkoutNotes] = useState(workout.notes || '');
-  const [exercises, setExercises] = useState<WorkoutExercise[]>(() => {
-    if (!workout.exercises) return [];
-    return workout.exercises.map((ex: any, exIdx: number) => {
-      let setsArr: any[] = [];
-      if (Array.isArray(ex.sets)) {
-        setsArr = [...ex.sets]; // edits stay in this window until saved
-      } else if (ex.sets && typeof ex.sets === 'object') {
-        setsArr = Object.values(ex.sets);
-      } else if (typeof ex.sets === 'number') {
-        setsArr = Array.from({ length: ex.sets }).map((_, sIdx) => ({
-          id: `s_${exIdx}_${sIdx}`,
-          setNumber: sIdx + 1,
-          type: 'normal',
-          weightKg: ex.weightKg || 0,
-          reps: ex.reps || 0,
-          completed: false
-        }));
-      }
-      return {
-        ...ex,
-        sets: setsArr
-      };
-    });
-  });
+  // Edits stay in this window until saved. Every edit makes a new exercise object: that is how an
+  // exercise nobody touched is recognised, and saved exactly as it was stored.
+  const [opened] = useState(() => openExercises(workout.exercises));
+  const [exercises, setExercises] = useState<WorkoutExercise[]>(() => [...opened.keys()]);
+  // Nothing edited, or everything put back as it was
+  const untouched = useMemo(() => {
+    if (isUntouched(exercises, opened)) return true;
+    const before = [...opened.keys()];
+    return exercises.length === before.length && exercises.every((ex, i) => ex === before[i] || shownValues(ex) === shownValues(before[i]));
+  }, [exercises, opened]);
+
+  // Taken out in this window and still offering Undo
+  const [removedExercises, setRemovedExercises] = useState<RemovedExercise[]>([]);
+  const [removedSets, setRemovedSets] = useState<RemovedSet[]>([]);
+  const [removalNews, setRemovalNews] = useState('');
+  /** Element to focus once the list has been redrawn, because the one that had the focus is gone */
+  const focusNextRef = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const el = focusNextRef.current && document.getElementById(focusNextRef.current);
+    focusNextRef.current = null;
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    (el.closest('[data-undo-row]') || el).scrollIntoView({ block: 'nearest' });
+  }, [exercises, removedExercises, removedSets]);
 
   const [showExerciseSelector, setShowExerciseSelector] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   // Recalculate totals
   const stats = useMemo(() => {
-    let volume = 0;
     let completedSets = 0;
     const targetedMuscles = new Set<MuscleId>();
 
@@ -82,7 +111,6 @@ export const EditWorkoutModal: React.FC<EditWorkoutModalProps> = ({
       const setsArr = Array.isArray(ex.sets) ? ex.sets : [];
       setsArr.forEach(s => {
         if (s && s.completed && s.type !== 'warmup') {
-          volume += (s.weightKg || 0) * (s.reps || 0);
           completedSets++;
           if (def?.muscles) {
             def.muscles.forEach(m => targetedMuscles.add(m.muscleId));
@@ -92,11 +120,14 @@ export const EditWorkoutModal: React.FC<EditWorkoutModalProps> = ({
     });
 
     return {
-      volume: Math.round(volume),
+      volume: Math.round(exercises.reduce((sum, ex) => sum + exerciseVolumeKg(ex), 0)),
       completedSets,
       targetedMuscles: Array.from(targetedMuscles)
     };
   }, [exercises]);
+
+  const shownSets = untouched ? Number(workout.totalSets ?? stats.completedSets) || 0 : stats.completedSets;
+  const shownVolume = untouched ? Number(workout.totalVolumeKg ?? stats.volume) || 0 : stats.volume;
 
   const handleAddExercise = (ex: Exercise) => {
     const isBW = ex.equipment === 'bodyweight' || isBodyweightExercise(ex.id, ex.name, ex.equipment);
@@ -141,13 +172,32 @@ export const EditWorkoutModal: React.FC<EditWorkoutModalProps> = ({
     ]);
   };
 
-  /** Takes the change, or asks first when it would leave the workout empty: only a clear yes deletes it */
-  const keepOrAsk = (remaining: WorkoutExercise[]) => {
-    if (countSets(remaining) === 0) setConfirmDelete(true);
-    else setExercises(remaining);
+  /** Removes it and offers Undo, or asks first when nothing would be left: only a clear yes deletes the workout */
+  const handleRemoveExercise = (exIdx: number) => {
+    if (countSets(exercises.filter((_, i) => i !== exIdx)) === 0) {
+      setConfirmDelete(true);
+      return;
+    }
+    const result = removeExercise(exercises, exIdx, removedExercises);
+    focusNextRef.current = undoExerciseId(result.removed);
+    setExercises(result.exercises);
+    setRemovedExercises(prev => [...prev, result.removed]);
+    setRemovedSets(prev => prev.filter(item => item.exerciseId !== result.removed.exercise.id));
+    setRemovalNews(`Removed ${result.removed.exercise.exerciseName}. Undo is available.`);
   };
 
-  const handleRemoveExercise = (exIdx: number) => keepOrAsk(exercises.filter((_, i) => i !== exIdx));
+  const handleUndoExercise = (item: RemovedExercise) => {
+    focusNextRef.current = sectionId(item.exercise);
+    setExercises(prev => undoRemove(prev, item));
+    setRemovedExercises(prev => prev.filter(r => r !== item));
+    setRemovalNews(`${item.exercise.exerciseName} is back.`);
+  };
+
+  const handleDismissExercise = (item: RemovedExercise) => {
+    const next = exercises[Math.min(restoreIndex(exercises, item), exercises.length - 1)];
+    focusNextRef.current = next ? sectionId(next) : null;
+    setRemovedExercises(prev => prev.filter(r => r !== item));
+  };
 
   const handleToggleExerciseBodyweight = (exIdx: number) => {
     setExercises(prev => {
@@ -178,23 +228,18 @@ export const EditWorkoutModal: React.FC<EditWorkoutModalProps> = ({
     sIdx: number,
     updates: Partial<WorkoutSet>
   ) => {
-    setExercises(prev => {
-      const updated = [...prev];
-      updated[exIdx].sets[sIdx] = {
-        ...updated[exIdx].sets[sIdx],
-        ...updates
-      };
-      return updated;
-    });
+    setExercises(prev =>
+      prev.map((ex, i) =>
+        i === exIdx ? { ...ex, sets: ex.sets.map((s, n) => (n === sIdx ? { ...s, ...updates } : s)) } : ex
+      )
+    );
   };
 
   const handleAddSet = (exIdx: number) => {
     setExercises(prev => {
       const updated = [...prev];
-      if (!Array.isArray(updated[exIdx].sets)) {
-        updated[exIdx].sets = [];
-      }
-      const currentSets = updated[exIdx].sets;
+      const currentSets = [...updated[exIdx].sets];
+      updated[exIdx] = { ...updated[exIdx], sets: currentSets };
       const lastSet = currentSets[currentSets.length - 1];
       const def = EXERCISES_MAP[updated[exIdx].exerciseId];
       const isBWCompatible = isBodyweightExercise(updated[exIdx].exerciseId, updated[exIdx].exerciseName, def?.equipment);
@@ -214,37 +259,110 @@ export const EditWorkoutModal: React.FC<EditWorkoutModalProps> = ({
     });
   };
 
-  const handleRemoveSet = (exIdx: number, setIdx: number) =>
-    keepOrAsk(withoutSet(exercises, exIdx, setIdx));
+  const handleRemoveSet = (exIdx: number, setIdx: number) => {
+    // Without its last set the exercise goes too, and Undo then brings both back
+    if (countSets([exercises[exIdx]]) <= 1) {
+      handleRemoveExercise(exIdx);
+      return;
+    }
+    const result = removeSet(exercises, exIdx, setIdx, removedSets);
+    focusNextRef.current = undoSetId(result.removed);
+    setExercises(result.exercises);
+    setRemovedSets(prev => [...prev, result.removed]);
+    setRemovalNews(`Removed ${setName(result.removed, exercises[exIdx])} of ${exercises[exIdx].exerciseName}. Undo is available.`);
+  };
+
+  const handleUndoSet = (item: RemovedSet, ex: WorkoutExercise) => {
+    focusNextRef.current = `set-${item.set.id}`;
+    setExercises(prev => undoRemoveSet(prev, item));
+    setRemovedSets(prev => prev.filter(r => r !== item));
+    setRemovalNews(`${setName(item, ex)} of ${ex.exerciseName} is back.`);
+  };
+
+  const isBodyweightMode = (ex: WorkoutExercise) =>
+    isBodyweightExercise(ex.exerciseId, ex.exerciseName, EXERCISES_MAP[ex.exerciseId]?.equipment) && (ex.isBodyweight ?? true);
+
+  /** "set 2, 60 kg × 6", or only "set 2" when nothing was filled in; worded as in the running workout */
+  const setName = ({ set: s }: RemovedSet, ex: WorkoutExercise) => {
+    const weight = Number(s.weightKg) || 0;
+    const reps = Number(s.reps) || 0;
+    const onlyBody = isBodyweightMode(ex) && (s.isBodyweight ?? true);
+    const load = onlyBody ? (weight > 0 ? `BW+${kg(weight)}` : reps > 0 ? 'BW' : '') : weight > 0 ? kg(weight) : '';
+    const values = [load, reps > 0 && (load ? reps : `${reps} reps`)].filter(Boolean).join(' × ');
+    return `set ${s.setNumber}${values && `, ${values}`}`;
+  };
+
+  const exerciseUndoRows = (place: number) =>
+    removedExercises
+      .filter(item => restoreIndex(exercises, item) === place)
+      .sort((a, b) => (b.aboveIds.includes(a.exercise.id) ? -1 : a.aboveIds.includes(b.exercise.id) ? 1 : 0))
+      .map(item => (
+        <div key={undoExerciseId(item)} className="py-3">
+          <UndoRow
+            id={undoExerciseId(item)}
+            text={`Removed ${item.exercise.exerciseName}`}
+            undoLabel={`Undo, put back ${item.exercise.exerciseName}`}
+            dismissLabel={`Dismiss undo for ${item.exercise.exerciseName}`}
+            onUndo={() => handleUndoExercise(item)}
+            onDismiss={() => handleDismissExercise(item)}
+            inSets
+          />
+        </div>
+      ));
+
+  const setUndoRows = (ex: WorkoutExercise, place: number) =>
+    removedSets
+      .filter(item => item.exerciseId === ex.id && placeOf(ex.sets, item) === place)
+      .sort((a, b) => (b.aboveIds.includes(a.set.id) ? -1 : a.aboveIds.includes(b.set.id) ? 1 : 0))
+      .map(item => (
+        <UndoRow
+          key={undoSetId(item)}
+          id={undoSetId(item)}
+          text={`Removed ${setName(item, ex)}`}
+          undoLabel={`Undo, put back ${setName(item, ex)} of ${ex.exerciseName}`}
+          dismissLabel={`Dismiss undo for ${setName(item, ex)} of ${ex.exerciseName}`}
+          inSets
+          onUndo={() => handleUndoSet(item, ex)}
+          onDismiss={() => {
+            focusNextRef.current = sectionId(ex);
+            setRemovedSets(prev => prev.filter(r => r !== item));
+          }}
+        />
+      ));
 
   const handleSave = () => {
     if (!workoutName.trim()) return;
 
-    if (countSets(exercises) === 0) {
+    if (!untouched && countSets(exercises) === 0) {
       setConfirmDelete(true);
       return;
     }
 
-    const chosenDate = new Date(dateTimeLocal);
-    const durationSec = durationMinutes * 60;
-    const completedDate = new Date(chosenDate.getTime() + durationSec * 1000);
-
     const updatedWorkout: Workout = {
       ...workout,
       name: workoutName.trim(),
-      startedAt: chosenDate.toISOString(),
-      completedAt: completedDate.toISOString(),
-      durationSeconds: durationSec,
+      ...editedTimes(workout, shownTimes, { dateTimeLocal, minutes: durationMinutes }),
       notes: workoutNotes.trim(),
-      exercises: exercises,
-      totalVolumeKg: stats.volume,
-      totalSets: stats.completedSets,
-      musclesTrained: stats.targetedMuscles
+      // Untouched sets keep their stored totals too: an old workout can hold totals its sets don't add up to
+      ...(!untouched && {
+        exercises: exercisesToSave(exercises, opened),
+        totalVolumeKg: stats.volume,
+        totalSets: stats.completedSets,
+        musclesTrained: stats.targetedMuscles
+      })
     };
 
     onSave(updatedWorkout);
     onClose();
   };
+
+  const changed =
+    !untouched ||
+    workoutName.trim() !== (workout.name || 'Workout').trim() ||
+    workoutNotes.trim() !== (workout.notes || '').trim() ||
+    dateTimeLocal !== shownTimes.dateTimeLocal ||
+    durationMinutes !== shownTimes.minutes;
+  const { tryToClose, question } = useDiscardQuestion(changed, onClose);
 
   // Quick Preset Handlers
   const handleSetToday = () => {
@@ -271,14 +389,14 @@ export const EditWorkoutModal: React.FC<EditWorkoutModalProps> = ({
     <Modal
       title="Edit workout"
       size="lg"
-      onClose={onClose}
+      onClose={tryToClose}
       bodyClassName="px-4 sm:px-5 pb-5"
       footer={
         <div className="flex items-center justify-end gap-2">
           <span className={`mr-auto text-sm tabular-nums ${muted}`}>
-            {stats.completedSets} {stats.completedSets === 1 ? 'set' : 'sets'}, {stats.volume.toLocaleString()} kg
+            {shownSets} {shownSets === 1 ? 'set' : 'sets'}, {shownVolume.toLocaleString()} kg
           </span>
-          <button type="button" onClick={onClose} className={`${btn.quiet} min-h-11`}>
+          <button type="button" onClick={tryToClose} className={`${btn.quiet} min-h-11`}>
             Cancel
           </button>
           <button type="button" onClick={handleSave} disabled={!workoutName.trim() || !dateTimeLocal} className={btn.primary}>
@@ -343,9 +461,17 @@ export const EditWorkoutModal: React.FC<EditWorkoutModalProps> = ({
         {exercises.map((ex, exIdx) => {
           const def = EXERCISES_MAP[ex.exerciseId];
           const isBWCompatible = isBodyweightExercise(ex.exerciseId, ex.exerciseName, def?.equipment);
-          const isBW = isBWCompatible ? (ex.isBodyweight ?? true) : false;
-          return (
-            <section key={ex.id || exIdx} className="py-4" aria-label={ex.exerciseName}>
+          const isBW = isBodyweightMode(ex);
+          const sets = Array.isArray(ex.sets) ? ex.sets : [];
+          return [
+            ...exerciseUndoRows(exIdx),
+            <section
+              key={ex.id || exIdx}
+              id={sectionId(ex)}
+              tabIndex={-1}
+              className="py-4 rounded-xl"
+              aria-label={ex.exerciseName}
+            >
               <div className="flex items-center gap-2 mb-2">
                 <h3 className={`${sectionTitle} flex-1 min-w-0 wrap-anywhere pl-1`}>{ex.exerciseName}</h3>
                 {isBWCompatible && (
@@ -370,7 +496,8 @@ export const EditWorkoutModal: React.FC<EditWorkoutModalProps> = ({
               </div>
               <SetRowHeadings isBW={isBW} />
               <div className="space-y-1.5">
-                {(Array.isArray(ex.sets) ? ex.sets : []).map((s, sIdx) => (
+                {sets.map((s, sIdx) => [
+                  ...setUndoRows(ex, sIdx),
                   <SetRow
                     key={s.id || sIdx}
                     set={s}
@@ -380,15 +507,19 @@ export const EditWorkoutModal: React.FC<EditWorkoutModalProps> = ({
                     onChange={updates => handleUpdateSet(exIdx, sIdx, updates)}
                     onRemove={() => handleRemoveSet(exIdx, sIdx)}
                   />
-                ))}
+                ])}
+                {setUndoRows(ex, sets.length)}
               </div>
               <button type="button" onClick={() => handleAddSet(exIdx)} className={`${btn.quiet} mt-1.5 w-full`}>
                 <Plus className="w-4 h-4" /> Add set
               </button>
             </section>
-          );
+          ];
         })}
+        {exerciseUndoRows(exercises.length)}
       </div>
+      {/* Always here, so a screen reader hears it change */}
+      <p role="status" className="sr-only">{removalNews}</p>
 
       <button type="button" onClick={() => setShowExerciseSelector(true)} className={`${btn.secondary} mt-4 w-full`}>
         <Plus className="w-4 h-4" /> Add exercise
@@ -412,6 +543,8 @@ export const EditWorkoutModal: React.FC<EditWorkoutModalProps> = ({
           currentWorkoutId={workout.id}
         />
       )}
+
+      {question}
 
       {confirmDelete && (
         <Modal

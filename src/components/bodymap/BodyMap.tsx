@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useLayoutEffect, useState } from 'react';
 import { MuscleId, MuscleExposureData, MuscleFreshnessState } from '../../types';
 import { BodyMapSVG } from './BodyMapSVG';
 import { MuscleDetailModal } from './MuscleDetailModal';
@@ -11,6 +11,7 @@ import {
   getEffectiveMuscleData
 } from '../../lib/muscleMath';
 import { ChevronRight, Dumbbell, X } from 'lucide-react';
+import { aboveResumeBar, aboveTabBar, docked } from '../ui/styles';
 
 type BodyView = 'front' | 'back' | 'both';
 
@@ -20,6 +21,10 @@ interface BodyMapProps {
   className?: string;
   defaultView?: BodyView;
   hideHeader?: boolean;
+  /** A muscle's card is open or not. On a phone it then has the place above the tab bar. */
+  onCardToggle?: (open: boolean) => void;
+  /** The Resume bar is showing, so the card stays above that */
+  workoutRunning?: boolean;
 }
 
 const VIEWS: Array<{ id: BodyView; label: string }> = [
@@ -27,6 +32,8 @@ const VIEWS: Array<{ id: BodyView; label: string }> = [
   { id: 'back', label: 'Back' },
   { id: 'both', label: 'Both' }
 ];
+
+const HINT = 'Tap a muscle to see how recovered it is';
 
 const KEY_ORDER: MuscleFreshnessState[] = [
   'high_recent_exposure',
@@ -41,7 +48,9 @@ export const BodyMap: React.FC<BodyMapProps> = ({
   onTrainMuscle,
   className = '',
   defaultView = 'both',
-  hideHeader = false
+  hideHeader = false,
+  onCardToggle,
+  workoutRunning = false
 }) => {
   const [activeView, setActiveView] = useState<BodyView>(defaultView);
   const [selectedMuscle, setSelectedMuscle] = useState<MuscleId | null>(null);
@@ -52,6 +61,10 @@ export const BodyMap: React.FC<BodyMapProps> = ({
   const activeData = activeMuscleId ? getEffectiveMuscleData(activeMuscleId, musclesData) : null;
   const activeLook = activeData ? RECOVERY_LOOK[activeData.freshnessStatus] : null;
 
+  const cardOpen = Boolean(activeMuscleId && activeData && activeLook);
+  // Before the screen is painted, so the card and what it replaces never show together
+  useLayoutEffect(() => onCardToggle?.(cardOpen), [cardOpen]);
+
   const clearSelection = () => {
     setSelectedMuscle(null);
     setHoveredMuscle(null);
@@ -60,8 +73,8 @@ export const BodyMap: React.FC<BodyMapProps> = ({
   const shownViews: Array<'front' | 'back'> = activeView === 'both' ? ['front', 'back'] : [activeView];
 
   return (
-    <div className={`w-full ${className}`}>
-      <div className="flex items-center justify-between gap-3 mb-4">
+    <div className={`w-full md:flex md:flex-col [--muscle-card:5rem] max-[359px]:[--muscle-card:6rem] ${className}`}>
+      <div className="flex items-center justify-between gap-3 md:mb-4">
         {!hideHeader && (
           <h2 className="text-base font-semibold text-slate-900 dark:text-white">Muscle recovery</h2>
         )}
@@ -88,9 +101,19 @@ export const BodyMap: React.FC<BodyMapProps> = ({
         </div>
       </div>
 
-      <div className="flex justify-center gap-3 sm:gap-8" onClick={clearSelection}>
+      {/* On phones the hint is up here, because the Start card covers the place of the muscle card */}
+      <p className={`md:hidden my-1 text-center text-xs text-slate-600 dark:text-slate-400 ${cardOpen ? 'invisible' : ''}`}>
+        {HINT}
+      </p>
+
+      {/* From tablet width the muscle card is above the figures, and they shrink to fit the window's height */}
+      <div className="flex justify-center gap-3 sm:gap-8 md:order-2" onClick={clearSelection}>
         {shownViews.map(view => (
-          <figure key={view} className={`w-full ${activeView === 'both' ? 'max-w-[270px]' : 'max-w-[290px]'}`}>
+          <figure key={view} className={`w-full ${
+              activeView === 'both'
+                ? 'max-w-[270px] md:max-w-[max(9.5rem,min(270px,calc((100dvh-26rem)*0.4255)))]'
+                : 'max-w-[290px] md:max-w-[max(9.5rem,min(290px,calc((100dvh-26rem)*0.4255)))]'
+            }`}>
             <BodyMapSVG
               view={view}
               musclesData={musclesData}
@@ -100,7 +123,7 @@ export const BodyMap: React.FC<BodyMapProps> = ({
               onSelectMuscle={id => setSelectedMuscle(current => (current === id ? null : id))}
             />
             {activeView === 'both' && (
-              <figcaption className="mt-1 text-center text-xs text-slate-500 dark:text-slate-400">
+              <figcaption className="md:mt-1 text-center text-xs text-slate-500 dark:text-slate-400">
                 {view === 'front' ? 'Front' : 'Back'}
               </figcaption>
             )}
@@ -108,8 +131,15 @@ export const BodyMap: React.FC<BodyMapProps> = ({
         ))}
       </div>
 
-      {/* Same height with or without a muscle, so choosing one never moves the page */}
-      <div className="mt-3 min-h-[5rem] flex items-center rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+      {/* Choosing a muscle never moves the page. From tablet width this keeps its height without one. On
+          phones it lies over the legend, taking no room of its own, and stays in view above the tab bar. */}
+      <div
+        className={`md:order-1 md:mb-3 min-h-[var(--muscle-card)] flex items-center rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 ${
+          cardOpen
+            ? `max-md:mt-3 max-md:-mb-[calc(var(--muscle-card)+0.75rem)] ${docked} ${workoutRunning ? aboveResumeBar : aboveTabBar}`
+            : 'max-md:hidden'
+        }`}
+      >
         {activeMuscleId && activeData && activeLook ? (
           <div className="w-full min-w-0 flex items-center gap-1 p-2">
             <button
@@ -134,7 +164,7 @@ export const BodyMap: React.FC<BodyMapProps> = ({
                   </span>
                 )}
               </span>
-              <ChevronRight className="w-4 h-4 shrink-0 text-slate-500 dark:text-slate-400" />
+              <ChevronRight className="w-4 h-4 max-[359px]:hidden shrink-0 text-slate-500 dark:text-slate-400" />
             </button>
             {onTrainMuscle && (
               <button
@@ -158,14 +188,16 @@ export const BodyMap: React.FC<BodyMapProps> = ({
           </div>
         ) : (
           <p className="w-full px-4 text-center text-sm text-slate-600 dark:text-slate-400">
-            Tap a muscle to see how recovered it is
+            {HINT}
           </p>
         )}
       </div>
 
       <ul
         aria-label="What the colours mean"
-        className="mt-4 grid grid-cols-5 gap-1 text-center text-[11px] leading-tight text-slate-600 dark:text-slate-300"
+        className={`mt-7 md:mt-4 md:order-3 max-md:min-h-[calc(var(--muscle-card)-1rem)] grid grid-cols-5 max-[359px]:grid-cols-[repeat(5,auto)] content-start gap-1 text-center text-xs leading-tight text-slate-600 dark:text-slate-300 ${
+          cardOpen ? 'max-md:invisible' : ''
+        }`}
       >
         {KEY_ORDER.map(state => (
           <li key={state} className="flex flex-col items-center gap-1">
@@ -175,6 +207,9 @@ export const BodyMap: React.FC<BodyMapProps> = ({
           </li>
         ))}
       </ul>
+      <p className="mt-3 md:order-4 text-center text-xs text-balance text-slate-600 dark:text-slate-400">
+        The percentages are an estimate from how hard and how recently each muscle was trained. 100% is ready to train hard.
+      </p>
 
       {modalMuscle && (
         <MuscleDetailModal

@@ -3,6 +3,7 @@ import { AuthUser, UserProfile } from '../../types';
 import { api } from '../../lib/api';
 import { signInWithGoogle } from '../../lib/firebase';
 import { formatAthleteName } from '../../lib/nameUtils';
+import { GOALS, TRAINING_DAYS } from '../../lib/profileChoices';
 import { Modal } from '../ui/Modal';
 import { btn, muted, segment, segments } from '../ui/styles';
 import { GoogleButton, Notice, OptionRow, SelectField, TextField } from './authParts';
@@ -36,10 +37,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [newPassword, setNewPassword] = useState('');
   const [needsNewPassword, setNeedsNewPassword] = useState(false);
   const [username, setUsername] = useState('');
-  const [primaryGoal, setPrimaryGoal] = useState<'hypertrophy' | 'strength' | 'endurance' | 'general_fitness'>('hypertrophy');
+  const [primaryGoal, setPrimaryGoal] = useState<UserProfile['primaryGoal']>('hypertrophy');
   const [experienceLevel, setExperienceLevel] = useState<'beginner' | 'intermediate' | 'advanced'>('intermediate');
   const [trainingDaysPerWeek, setTrainingDaysPerWeek] = useState(4);
-  const [weightUnit, setWeightUnit] = useState<'kg' | 'lbs'>('kg');
 
   // Loading & Error states
   const [isLoading, setIsLoading] = useState(false);
@@ -100,8 +100,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         password: password.trim(),
         primaryGoal,
         experienceLevel,
-        trainingDaysPerWeek,
-        weightUnit
+        trainingDaysPerWeek
       });
       setSuccessMessage(`Account created. Welcome, ${formatAthleteName(res.user.username, res.user.email)}.`);
       setTimeout(() => {
@@ -221,12 +220,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
       {tab === 'signin' && (
         <>
-          <form onSubmit={handleLogin} className="mt-5" autoComplete="off">
+          <form onSubmit={handleLogin} className="mt-5">
             <TextField
               label="Email"
               type="email"
               name="modal_login_email"
-              autoComplete="off"
+              autoComplete="email"
               required
               value={email}
               onChange={e => {
@@ -275,12 +274,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       )}
 
       {tab === 'signup' && (
-        <form onSubmit={handleRegister} className="mt-5 space-y-4" autoComplete="off">
+        <form onSubmit={handleRegister} className="mt-5 space-y-4">
           <TextField
             label="Name"
             type="text"
             name="modal_signup_name"
-            autoComplete="off"
+            autoComplete="name"
             required
             value={username}
             onChange={e => setUsername(e.target.value)}
@@ -289,7 +288,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             label="Email"
             type="email"
             name="modal_signup_email"
-            autoComplete="off"
+            autoComplete="email"
             required
             value={email}
             onChange={e => {
@@ -299,6 +298,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           />
           <TextField
             label="Password"
+            hint="At least 6 characters"
             type="password"
             name="modal_signup_password"
             autoComplete="new-password"
@@ -307,19 +307,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             onChange={e => setPassword(e.target.value)}
           />
           <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-3">
-            <SelectField label="Goal" value={primaryGoal} onChange={e => setPrimaryGoal(e.target.value as any)}>
-              <option value="hypertrophy">Build muscle</option>
-              <option value="strength">Get stronger</option>
-              <option value="endurance">Endurance</option>
-              <option value="general_fitness">General health</option>
+            <SelectField label="Goal" value={primaryGoal} onChange={e => setPrimaryGoal(e.target.value as UserProfile['primaryGoal'])}>
+              {GOALS.map(([id, text]) => (
+                <option key={id} value={id}>{text}</option>
+              ))}
             </SelectField>
             <SelectField label="Experience" value={experienceLevel} onChange={e => setExperienceLevel(e.target.value as any)}>
               <option value="beginner">Under 1 year</option>
               <option value="intermediate">1 to 3 years</option>
               <option value="advanced">Over 3 years</option>
             </SelectField>
-            <OptionRow label="Days a week" options={[3, 4, 5, 6]} value={trainingDaysPerWeek} onChange={d => setTrainingDaysPerWeek(d)} />
-            <OptionRow label="Weight in" options={['kg', 'lbs'] as const} value={weightUnit} onChange={u => setWeightUnit(u)} />
+            <div className="min-[360px]:col-span-2">
+              <OptionRow label="Days a week" options={TRAINING_DAYS} value={trainingDaysPerWeek} onChange={d => setTrainingDaysPerWeek(d)} />
+            </div>
           </div>
           <button type="submit" disabled={isLoading} className={`${btn.primary} w-full`}>
             {isLoading ? 'Creating account...' : 'Create account'}

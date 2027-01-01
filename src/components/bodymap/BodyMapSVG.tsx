@@ -1,4 +1,4 @@
-import React, { useId } from 'react';
+import React, { useId, useState } from 'react';
 import { MuscleId, MuscleExposureData } from '../../types';
 import { MUSCLE_CATALOG, getEffectiveMuscleData, getMuscleBroName, getRecoveryPercentage } from '../../lib/muscleMath';
 import { FIGURES, HEADS, SKIN, MuscleArt } from './bodyArt';
@@ -21,6 +21,16 @@ const BothSides: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   </>
 );
 
+/** Down and right go to the next muscle, from the shoulders to the calves; Home and End to the first and last */
+const STEPS: Record<string, number> = {
+  ArrowDown: 1,
+  ArrowRight: 1,
+  ArrowUp: -1,
+  ArrowLeft: -1,
+  Home: -Infinity,
+  End: Infinity
+};
+
 const muscleAt = (e: React.SyntheticEvent): MuscleId | null =>
   ((e.target as Element).closest?.('[data-muscle]')?.getAttribute('data-muscle') as MuscleId) || null;
 
@@ -35,7 +45,10 @@ export const BodyMapSVG: React.FC<BodyMapSVGProps> = ({
   const uid = useId().replace(/:/g, '');
   const { muscles, quiet, lines } = FIGURES[view];
   const entries = Object.entries(muscles) as Array<[MuscleId, MuscleArt]>;
-  const outlined = hoveredMuscle || selectedMuscle;
+  // One Tab stop for the whole figure: the muscle last focused here, or else the first one
+  const [tabStop, setTabStop] = useState<MuscleId>(entries[0][0]);
+  const [focused, setFocused] = useState<MuscleId | null>(null);
+  const outlined = focused || hoveredMuscle || selectedMuscle;
   const outlinedArt = outlined ? muscles[outlined] : undefined;
 
   return (
@@ -43,7 +56,15 @@ export const BodyMapSVG: React.FC<BodyMapSVGProps> = ({
       viewBox="20 4 360 846"
       className="block w-full h-auto select-none touch-manipulation"
       role="group"
-      aria-label={view === 'front' ? 'Front of the body' : 'Back of the body'}
+      aria-label={`${view === 'front' ? 'Front' : 'Back'} of the body. Arrow keys move between the muscles.`}
+      onKeyDown={e => {
+        const move = STEPS[e.key];
+        const at = entries.findIndex(([id]) => id === muscleAt(e));
+        if (move === undefined || at < 0) return;
+        e.preventDefault();
+        const next = Math.abs(move) === 1 ? (at + move + entries.length) % entries.length : move < 0 ? 0 : entries.length - 1;
+        e.currentTarget.querySelector<SVGGElement>(`[role="button"][data-muscle="${entries[next][0]}"]`)?.focus();
+      }}
       onPointerOver={e => e.pointerType === 'mouse' && onHoverMuscle(muscleAt(e))}
       onPointerLeave={() => onHoverMuscle(null)}
       onClick={e => {
@@ -131,11 +152,19 @@ export const BodyMapSVG: React.FC<BodyMapSVGProps> = ({
             data-muscle={id}
             className={`cursor-pointer outline-none transition-opacity duration-200 motion-reduce:transition-none ${dimmed ? 'opacity-45' : ''}`}
             role="button"
-            tabIndex={0}
+            tabIndex={id === tabStop ? 0 : -1}
             aria-pressed={selectedMuscle === id}
             aria-label={`${name}: ${look.label}${data && data.freshnessStatus !== 'untrained' ? `, ${getRecoveryPercentage(data)}%` : ''}`}
-            onFocus={e => e.currentTarget.matches(':focus-visible') && onHoverMuscle(id)}
-            onBlur={() => onHoverMuscle(null)}
+            onFocus={e => {
+              setTabStop(id);
+              if (!e.currentTarget.matches(':focus-visible')) return;
+              setFocused(id);
+              onHoverMuscle(id);
+            }}
+            onBlur={() => {
+              setFocused(null);
+              onHoverMuscle(null);
+            }}
             onKeyDown={e => {
               if (e.key !== 'Enter' && e.key !== ' ') return;
               e.preventDefault();
@@ -160,15 +189,15 @@ export const BodyMapSVG: React.FC<BodyMapSVGProps> = ({
 
       {/* Drawn last so neighbouring muscles never cover the outline */}
       {outlinedArt && (
-        <g
-          pointerEvents="none"
-          fill="none"
-          className="stroke-slate-950 dark:stroke-white"
-          strokeWidth={outlined === selectedMuscle ? 5 : 3.5}
-          strokeLinejoin="round"
-        >
+        <g pointerEvents="none" fill="none" strokeLinejoin="round">
           <BothSides>
-            <path d={outlinedArt.bellies.join('')} />
+            <path
+              d={outlinedArt.bellies.join('')}
+              className="stroke-slate-950 dark:stroke-white"
+              strokeWidth={focused ? 11 : outlined === selectedMuscle ? 5 : 3.5}
+            />
+            {/* The keyboard is here: a line in the app's focus colour inside the outline */}
+            {focused && <path d={outlinedArt.bellies.join('')} className="stroke-blue-500" strokeWidth="5" />}
           </BothSides>
         </g>
       )}

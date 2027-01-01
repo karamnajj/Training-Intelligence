@@ -1,5 +1,7 @@
 import { AIWorkoutPlan, Exercise, MuscleExposureData, MuscleId, TrainingRadar, UserProfile, Workout, WorkoutExercise } from '../types';
 import { isBodyweightExercise } from './exerciseDatabase';
+import { stillRecovering } from './muscleMath';
+import { goalLabel } from './profileChoices';
 
 export type WorkoutFocus = 'push' | 'pull' | 'legs' | 'core' | 'arms' | 'upper';
 
@@ -30,6 +32,12 @@ export interface SuggestedWorkoutMeta {
   alternatives: LearnedWorkoutPlan[];
 }
 
+/** The app's own suggestions had other titles before. What was learned about them is stored under those. */
+const OLD_TITLE_KEYS: Record<string, string | undefined> = {
+  'lower body quad & posterior': 'lower body quad & posterior hypertrophy',
+  'shoulders & arms': 'shoulders & arms hypertrophy delts & arms blast'
+};
+
 const STORAGE_PREFIX = 'training_intel_workout_preferences_v1_';
 
 const FOCUS_MUSCLES: Record<WorkoutFocus, MuscleId[]> = {
@@ -48,9 +56,10 @@ export function isGenericWorkoutName(name: string | null | undefined): boolean {
   return /^(workout\s*#?\d*|logged workout|blank session|custom workout|new workout|untitled|session\s*#?\d*)$/i.test(trimmed);
 }
 
-/** Repeating "Push" saves it as "Push (Repeat)"; for learning it is still the "Push" plan. */
-function stripRepeatSuffix(name: string | null | undefined): string {
-  return (name || '').replace(/(\s*\(repeat\))+\s*$/i, '').trim();
+/** The plain name. Repeating "Push" used to save it as "Push (Repeat)"; it is still the "Push" plan. */
+export function repeatName(name: string | null | undefined): string {
+  const full = (name || '').trim();
+  return full.replace(/(\s*\(repeat\))+$/i, '').trim() || full;
 }
 
 /**
@@ -60,7 +69,7 @@ function stripRepeatSuffix(name: string | null | undefined): string {
  */
 export function normalizePlanKey(name: string | null | undefined): string {
   if (!name) return '';
-  let s = stripRepeatSuffix(name.toLowerCase().trim());
+  let s = repeatName(name.toLowerCase().trim());
   // Strip recommendation suffixes appended by older versions
   s = s.replace(/\s*[—-]\s*(your preferred focus|recommended|today's focus).*$/i, '').trim();
   // Fix common keyboard typos
@@ -102,7 +111,7 @@ function getWorkoutExerciseIds(workout: Pick<Workout, 'exercises'>): string[] {
  */
 export function extractLearnedWorkoutPlans(completedWorkouts: Workout[]): LearnedWorkoutPlan[] {
   const valid = (completedWorkouts || [])
-    .filter(w => w && !!w.completedAt && Array.isArray(w.exercises) && w.exercises.length > 0 && !isGenericWorkoutName(stripRepeatSuffix(w.name)))
+    .filter(w => w && !!w.completedAt && Array.isArray(w.exercises) && w.exercises.length > 0 && !isGenericWorkoutName(repeatName(w.name)))
     .sort((a, b) => getWorkoutTimestamp(b) - getWorkoutTimestamp(a));
 
   const groups = new Map<string, {
@@ -132,7 +141,7 @@ export function extractLearnedWorkoutPlans(completedWorkouts: Workout[]): Learne
     }
 
     entry.count++;
-    const cleanDisplay = stripRepeatSuffix(w.name);
+    const cleanDisplay = repeatName(w.name);
     entry.nameCounts.set(cleanDisplay, (entry.nameCounts.get(cleanDisplay) || 0) + 1);
 
     for (const m of (w.musclesTrained || [])) {
@@ -146,7 +155,7 @@ export function extractLearnedWorkoutPlans(completedWorkouts: Workout[]): Learne
   const plans: LearnedWorkoutPlan[] = [];
   for (const [key, entry] of groups.entries()) {
     // Pick the user's most frequently used exact spelling (preferring capitalized if tied)
-    let bestName = stripRepeatSuffix(entry.recentWorkout.name);
+    let bestName = repeatName(entry.recentWorkout.name);
     let bestScore = -1;
     for (const [rawName, cnt] of entry.nameCounts.entries()) {
       const capBonus = /^[A-Z]/.test(rawName) ? 0.25 : 0;
@@ -265,13 +274,13 @@ export function recordWorkoutChoice(
     next.counts[focus] = (next.counts[focus] || 0) + 1;
   }
 
-  if (chosenKey && !isGenericWorkoutName(stripRepeatSuffix(workout.name))) {
+  if (chosenKey && !isGenericWorkoutName(repeatName(workout.name))) {
     next.planCounts![chosenKey] = (next.planCounts![chosenKey] || 0) + 1;
 
     // Record override if user skipped the suggested workout for a different one
     const refRec = recommendedName || current.lastSuggestedName;
     const recKey = normalizePlanKey(refRec);
-    if (recKey && recKey !== chosenKey && !isGenericWorkoutName(stripRepeatSuffix(refRec))) {
+    if (recKey && recKey !== chosenKey && !isGenericWorkoutName(repeatName(refRec))) {
       const bucket = { ...(next.overrides![recKey] || {}) };
       bucket[chosenKey] = (bucket[chosenKey] || 0) + 1;
       next.overrides![recKey] = bucket;
@@ -319,7 +328,7 @@ function getMusclesRecoveryScore(
  */
 function buildHistoryTransitionCounts(completedWorkouts: Workout[]): Record<string, Record<string, number>> {
   const chrono = (completedWorkouts || [])
-    .filter(w => w && !!w.completedAt && !isGenericWorkoutName(stripRepeatSuffix(w.name)))
+    .filter(w => w && !!w.completedAt && !isGenericWorkoutName(repeatName(w.name)))
     .sort((a, b) => getWorkoutTimestamp(a) - getWorkoutTimestamp(b));
 
   const map: Record<string, Record<string, number>> = {};
@@ -386,17 +395,20 @@ export function computeAdaptiveRecommendation(
   const plans = extractLearnedWorkoutPlans(sortedCompleted);
   const planByKey = new Map(plans.map(p => [p.key, p]));
 
-  const lastWorkout = sortedCompleted.find(w => !isGenericWorkoutName(stripRepeatSuffix(w.name))) || sortedCompleted[0];
+  const lastWorkout = sortedCompleted.find(w => !isGenericWorkoutName(repeatName(w.name))) || sortedCompleted[0];
   const lastKey = lastWorkout ? normalizePlanKey(lastWorkout.name) : '';
   const historyTransitions = buildHistoryTransitionCounts(sortedCompleted);
   const baseTitle = radar.suggestedFocusToday.title;
   const baseKey = normalizePlanKey(baseTitle);
-  const goalSuffix = primaryGoal ? ` Tuned for your ${primaryGoal.replace('_', ' ')} goal.` : '';
+  const goalSuffix = primaryGoal ? ` Your goal: ${goalLabel(primaryGoal).toLowerCase()}.` : '';
+  /** Whether these muscles are ready: "recovered" only when all of them are at 100% */
+  const readiness = (muscles: MuscleId[]): string =>
+    muscles.length ? ` ${stillRecovering(muscles, musclesData) || 'All of it is recovered.'}` : '';
 
   /** Up to 3 other plans: never the suggested one, whether matched as a plan or by the name shown. */
   const alternativesTo = (shownName: string, planKey?: string): LearnedWorkoutPlan[] => {
     const shownKey = normalizePlanKey(shownName);
-    const shown = stripRepeatSuffix(shownName).toLowerCase();
+    const shown = repeatName(shownName).toLowerCase();
     return plans
       .filter(p => p.key !== planKey && p.key !== shownKey && p.name.trim().toLowerCase() !== shown)
       .slice(0, 3);
@@ -438,7 +450,7 @@ export function computeAdaptiveRecommendation(
   const rotationCandidate = lastKey ? pickBestFromCounts(mergedTransitions, lastKey, true) : null;
 
   // 1. Check explicit override: if we recommended base/rotation and user skipped it for another workout
-  const overrideTargets = [baseKey, rotationCandidate?.key || ''].filter(Boolean);
+  const overrideTargets = [baseKey, OLD_TITLE_KEYS[baseKey], rotationCandidate?.key || ''].filter(Boolean);
   for (const targetKey of overrideTargets) {
     const overrideBucket = preference.overrides?.[targetKey];
     if (!overrideBucket) continue;
@@ -460,7 +472,7 @@ export function computeAdaptiveRecommendation(
         source = 'learned_override';
         sourceLabel = 'Learned from your choices';
         const musclesStr = formatMuscleNames(overridePlan.muscles);
-        rationale = `You picked ${overridePlan.name} instead of the previous suggestion ${topOverride[1]} time${topOverride[1] === 1 ? '' : 's'}, so your plan adapted.${musclesStr ? ` Targets ${musclesStr}.` : ''}${goalSuffix}`;
+        rationale = `You picked ${overridePlan.name} instead of the previous suggestion ${topOverride[1]} time${topOverride[1] === 1 ? '' : 's'}, so your plan adapted.${musclesStr ? ` Targets ${musclesStr}.` : ''}${readiness(overridePlan.muscles)}${goalSuffix}`;
         break;
       }
     }
@@ -473,7 +485,7 @@ export function computeAdaptiveRecommendation(
     sourceLabel = 'Next in your split';
     const musclesStr = formatMuscleNames(rotationCandidate.muscles);
     const transCount = mergedTransitions[rotationCandidate.key] || 1;
-    rationale = `After ${stripRepeatSuffix(lastWorkout.name)}, you usually train ${rotationCandidate.name} (${transCount} time${transCount === 1 ? '' : 's'} in your history).${musclesStr ? ` Ready to hit ${musclesStr}.` : ''}${goalSuffix}`;
+    rationale = `After ${repeatName(lastWorkout.name)}, you usually train ${rotationCandidate.name} (${transCount} time${transCount === 1 ? '' : 's'} in your history).${musclesStr ? ` Targets ${musclesStr}.` : ''}${readiness(rotationCandidate.muscles)}${goalSuffix}`;
   }
 
   // 3. Otherwise pick the user's most-picked recovered plan (excluding what they just did yesterday/last)
@@ -488,7 +500,7 @@ export function computeAdaptiveRecommendation(
       source = 'habit';
       sourceLabel = 'From your routine';
       const musclesStr = formatMuscleNames(habitCandidate.muscles);
-      rationale = `${habitCandidate.name} is one of your go-to workouts and is recovered today.${musclesStr ? ` Targets ${musclesStr}.` : ''}${goalSuffix}`;
+      rationale = `${habitCandidate.name} is one of your go-to workouts.${musclesStr ? ` Targets ${musclesStr}.` : ''}${readiness(habitCandidate.muscles)}${goalSuffix}`;
     }
   }
 
@@ -520,7 +532,7 @@ export function computeAdaptiveRecommendation(
           ...radar.suggestedFocusToday,
           title: cleanName,
           muscles: FOCUS_MUSCLES[preferredFocus],
-          rationale: `You've chosen ${cleanName} workouts most often recently, and those muscles are recovered today.${goalSuffix}`
+          rationale: `You've chosen ${cleanName} workouts most often recently.${readiness(FOCUS_MUSCLES[preferredFocus])}${goalSuffix}`
         }
       };
       return {
@@ -740,7 +752,7 @@ export function applyTrainingGoal(plan: AIWorkoutPlan, goal?: UserProfile['prima
   if (goal === 'strength') {
     return {
       ...plan,
-      rationale: `${plan.rationale} Adjusted for your strength goal: use lower reps and longer rests.`,
+      rationale: `${plan.rationale} Adjusted for your goal to get stronger: use lower reps and longer rests.`,
       exercises: plan.exercises.map(exercise => ({ ...exercise, repMin: 3, repMax: 6, restSeconds: Math.max(exercise.restSeconds, 150) }))
     };
   }

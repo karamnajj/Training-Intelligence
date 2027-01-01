@@ -14,6 +14,18 @@
     <meta property="og:description" content="Log your workouts, see which muscles have recovered, follow your records and get advice from an AI coach." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <!-- The chosen colours before the first paint, so a reload doesn't flash. Dark unless light was chosen. Same keys as src/lib/theme.ts. -->
+    <script>
+      (function () {
+        var mode, palette;
+        try {
+          mode = localStorage.getItem('training_intel_color_mode');
+          palette = localStorage.getItem('training_intel_palette');
+        } catch (e) {}
+        if (mode !== 'light') document.documentElement.classList.add('dark');
+        if (palette) document.documentElement.setAttribute('data-palette', palette);
+      })();
+    </script>
     <!-- Google tag (gtag.js) queue setup -->
     <script>
       window.dataLayer = window.dataLayer || [];

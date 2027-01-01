@@ -1,23 +1,18 @@
 import React, { useState, useRef, useMemo } from 'react';
 import { UserProfile, MuscleId } from '../../types';
+import { GOALS, TRAINING_DAYS, goalLabel } from '../../lib/profileChoices';
 import { MUSCLE_CATALOG, getMuscleBroName } from '../../lib/muscleMath';
 import { api } from '../../lib/api';
 import { auth } from '../../lib/firebase';
 import { storageVault } from '../../lib/storageVault';
 import { THEME_PALETTES, ThemePaletteId, getSavedThemePalette, applyThemePalette } from '../../lib/theme';
 import { nativeHaptics } from '../../lib/nativeBridge';
-import { ProfileEdits, changedProfileFields, profileFormValues, toggleMuscle } from './profileForm';
+import { ProfileEdits, ProfileFormValues, changedProfileFields, profileFormValues, toggleMuscle } from './profileForm';
 import { Check, Download, RefreshCw, Upload } from 'lucide-react';
 import { Modal } from '../ui/Modal';
+import { useDiscardQuestion } from '../ui/useDiscardQuestion';
 import { Notice, OptionRow, SelectField, TextField } from '../auth/authParts';
 import { btn, chip, field, muted, sectionTitle } from '../ui/styles';
-
-const GOALS = [
-  ['hypertrophy', 'Build muscle'],
-  ['strength', 'Get stronger'],
-  ['endurance', 'Endurance'],
-  ['general_fitness', 'General health']
-];
 
 interface ProfileModalProps {
   profile: UserProfile;
@@ -40,9 +35,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   // Only the person's own edits are kept here. Everything else shows the newest profile, so a
   // profile that arrives while the form is open fills in the fields they haven't touched.
   const [edits, setEdits] = useState<ProfileEdits>({});
-  const { name, birthday, weightUnit, experienceLevel, trainingDaysPerWeek, primaryGoal, focusMuscles, themePalette } =
-    profileFormValues(profile, edits, getSavedThemePalette());
+  const [paletteBefore] = useState(getSavedThemePalette); // trying a palette out saves it on the device
+  const { name, birthday, experienceLevel, trainingDaysPerWeek, primaryGoal, focusMuscles, themePalette } =
+    profileFormValues(profile, edits, paletteBefore);
   const edit = (change: ProfileEdits) => setEdits(prev => ({ ...prev, ...change }));
+  const shown = (values: ProfileFormValues) =>
+    JSON.stringify({ ...values, name: values.name.trim(), focusMuscles: [...values.focusMuscles].sort() });
+  const changed = shown(profileFormValues(profile, edits, paletteBefore)) !== shown(profileFormValues(profile, {}, paletteBefore));
+  const { tryToClose, question } = useDiscardQuestion(changed, onClose);
   const [confirmClear, setConfirmClear] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
@@ -165,16 +165,18 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   };
 
   const section = 'mt-6 pt-5 border-t border-slate-200 dark:border-slate-800';
-  // The welcome page also offers "recomp", which isn't in this list
-  const goals = GOALS.some(([id]) => id === primaryGoal)
-    ? GOALS
-    : [[primaryGoal, (primaryGoal as string) === 'recomp' ? 'Lose fat, keep muscle' : primaryGoal], ...GOALS];
+  // A stored goal can have an older name for one of the choices ("recomp"), or be none of them
+  const shownGoal = GOALS.find(([, text]) => text === goalLabel(primaryGoal))?.[0] ?? primaryGoal;
+  const goals = GOALS.some(([id]) => id === shownGoal) ? GOALS : [[shownGoal, goalLabel(shownGoal)] as const, ...GOALS];
+  /** Choosing the stored goal again keeps the name it is stored with */
+  const editGoal = (id: UserProfile['primaryGoal']) =>
+    edit({ primaryGoal: profile.primaryGoal && goalLabel(profile.primaryGoal) === goalLabel(id) ? profile.primaryGoal : id });
 
   return (
     <Modal
       title="Profile and settings"
       size="lg"
-      onClose={onClose}
+      onClose={tryToClose}
       footer={
         <>
           {saveError && (
@@ -183,7 +185,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             </div>
           )}
           <div className="flex justify-end gap-2">
-            <button onClick={onClose} className={`${btn.quiet} min-h-11`}>Cancel</button>
+            <button onClick={tryToClose} className={`${btn.quiet} min-h-11`}>Cancel</button>
             <button onClick={handleSave} className={btn.primary}>Save</button>
           </div>
         </>
@@ -198,7 +200,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           max={new Date().toISOString().slice(0, 10)}
           onChange={e => edit({ birthday: e.target.value })}
         />
-        <SelectField label="Goal" value={primaryGoal} onChange={e => edit({ primaryGoal: e.target.value as any })}>
+        <SelectField label="Goal" value={shownGoal} onChange={e => editGoal(e.target.value as UserProfile['primaryGoal'])}>
           {goals.map(([id, text]) => (
             <option key={id} value={id}>{text}</option>
           ))}
@@ -208,8 +210,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           <option value="intermediate">1 to 3 years</option>
           <option value="advanced">Over 3 years</option>
         </SelectField>
-        <OptionRow label="Training days a week" options={[3, 4, 5, 6]} value={trainingDaysPerWeek} onChange={d => edit({ trainingDaysPerWeek: d })} />
-        <OptionRow label="Weight in" options={['kg', 'lbs'] as const} value={weightUnit} onChange={u => edit({ weightUnit: u })} />
+        <OptionRow label="Training days a week" options={TRAINING_DAYS} value={trainingDaysPerWeek} onChange={d => edit({ trainingDaysPerWeek: d })} />
       </div>
 
       <section className={section} aria-labelledby="focus-muscles-title">
@@ -347,6 +348,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           </button>
         </div>
       </section>
+
+      {question}
 
       {confirmClear && (
         <Modal

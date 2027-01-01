@@ -97,9 +97,11 @@ const STORAGE_KEY = 'training_intel_palette';
 
 export function getSavedThemePalette(): ThemePaletteId {
   if (typeof window === 'undefined') return 'default';
-  const saved = localStorage.getItem(STORAGE_KEY) as ThemePaletteId | null;
-  if (saved && THEME_PALETTES.some(p => p.id === saved)) {
-    return saved;
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY) as ThemePaletteId | null;
+    if (saved && THEME_PALETTES.some(p => p.id === saved)) return saved;
+  } catch {
+    // Storage is blocked: the app still opens, with the default palette
   }
   return 'default';
 }
@@ -123,4 +125,27 @@ export function getThemePrimaryHex(paletteId: ThemePaletteId): string {
 export function getThemeSecondaryHex(paletteId: ThemePaletteId): string {
   const found = THEME_PALETTES.find(p => p.id === paletteId);
   return found ? found.secondaryHex : '#3b82f6';
+}
+
+export type ColorMode = 'light' | 'dark';
+
+/** index.html reads the same key before the app loads, so the page never flashes in the other mode */
+export const COLOR_MODE_KEY = 'training_intel_color_mode';
+
+/** What was chosen on this device, or null for no choice: the app is then dark. */
+export function getSavedColorMode(): ColorMode | null {
+  try {
+    const saved = localStorage.getItem(COLOR_MODE_KEY);
+    return saved === 'light' || saved === 'dark' ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveColorMode(mode: ColorMode): void {
+  try {
+    localStorage.setItem(COLOR_MODE_KEY, mode);
+  } catch {
+    // Storage is blocked: the choice lasts until the page is closed
+  }
 }

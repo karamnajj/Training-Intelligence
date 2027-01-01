@@ -2,7 +2,7 @@ import { Workout, PersonalRecord } from '../types';
 import { calculateEstimated1RM } from './muscleMath';
 import { canonicalExerciseId, EXERCISES_MAP, isBodyweightExercise } from './exerciseDatabase';
 
-function workoutTime(w: Workout): number {
+export function workoutTime(w: Workout): number {
   const t = w.completedAt || w.startedAt;
   return t ? new Date(t).getTime() || 0 : 0;
 }

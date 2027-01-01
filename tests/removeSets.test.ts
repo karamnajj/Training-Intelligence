@@ -23,6 +23,18 @@ describe('removing a set', () => {
     expect(countSets(left)).toBe(0);
   });
 
+  it.each([['missing', undefined], ['empty', []], ['text', '3x10'], ['null', null], ['a number', 3]])(
+    'TI-3 C5: never removes or changes another exercise, whatever its sets hold: %s',
+    (_, sets) => {
+      const other: any = { ...exercise('row', []), sets, notes: 'keep me' };
+      const left = withoutSet([other, exercise('bench', [10, 8]), other], 1, 0);
+      expect(left).toHaveLength(3);
+      expect(left[0]).toBe(other);
+      expect(left[2]).toBe(other);
+      expect(withoutSet([exercise('bench', [10]), other], 0, 0)).toEqual([other]);
+    }
+  );
+
   it('leaves the list it was given untouched, so keeping the workout changes nothing', () => {
     const before = [exercise('bench', [10, 8]), exercise('row', [12])];
     const copy = structuredClone(before);

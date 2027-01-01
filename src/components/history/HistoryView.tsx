@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Workout, PersonalRecord } from '../../types';
 import { isBodyweightExercise } from '../../lib/exerciseDatabase';
 import { computeAllWorkoutsPRs } from '../../lib/prMath';
+import { isSetDone, setsOf } from '../../lib/workoutCounts';
 import { EditWorkoutModal } from './EditWorkoutModal';
 import { ChevronDown, Pencil, Plus, RotateCcw, Search, Trash2, Trophy } from 'lucide-react';
 import { Modal } from '../ui/Modal';
@@ -57,17 +58,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
   return (
     <div className="max-w-3xl mx-auto">
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <h1 className={pageTitle}>History</h1>
-          <p className={`text-sm tabular-nums ${muted}`}>
-            {workouts.length} {workouts.length === 1 ? 'workout' : 'workouts'}
-          </p>
-        </div>
-        <button onClick={onStartNewWorkout} className={btn.secondary}>
-          <Plus className="w-4 h-4" /> New workout
-        </button>
-      </div>
+      <h1 className={pageTitle}>History</h1>
+      <p className={`text-sm tabular-nums ${muted}`}>
+        {workouts.length} {workouts.length === 1 ? 'workout' : 'workouts'}
+      </p>
 
       <div className="relative mt-4">
         <Search className={`w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none ${muted}`} />
@@ -84,48 +78,53 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       <div className="mt-4 space-y-3">
         {filteredWorkouts.map(w => {
           const isExpanded = expandedWorkoutId === w.id;
-          const workoutDate = new Date(w.completedAt || w.startedAt || Date.now());
+          const workoutDate = new Date(w.startedAt || w.completedAt || Date.now()) // the start, as in the edit window;
           const prInfo = workoutsPRMap.get(w.id);
           const prCount = prInfo?.prCount || w.prCount || 0;
 
           return (
             <article key={w.id} className={`${card} overflow-hidden`}>
-              <button
-                type="button"
-                onClick={() => toggleExpand(w.id)}
-                aria-expanded={isExpanded}
-                className="w-full p-4 flex items-start gap-3 text-left cursor-pointer rounded-2xl hover:bg-slate-50 dark:hover:bg-slate-800/50 focus-visible:-outline-offset-2 transition-colors duration-150"
-              >
-                <span className="min-w-0 flex-1">
-                  <span className="block text-base font-semibold wrap-anywhere">{w.name}</span>
-                  <span className={`block mt-0.5 text-sm ${muted}`}>
-                    {workoutDate.toLocaleDateString(undefined, {
-                      weekday: 'short',
-                      month: 'short',
-                      day: 'numeric',
-                      year: workoutDate.getFullYear() === new Date().getFullYear() ? undefined : 'numeric'
-                    })}
-                    , {workoutDate.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}
-                  </span>
-                  <span className="mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 text-sm tabular-nums text-slate-700 dark:text-slate-300">
-                    <span>{Math.round((w.durationSeconds || 0) / 60)} min</span>
-                    <span>{w.totalSets} {w.totalSets === 1 ? 'set' : 'sets'}</span>
-                    <span>{w.totalVolumeKg?.toLocaleString()} kg</span>
-                    {prCount > 0 && (
-                      <span
-                        className={`inline-flex items-center gap-1 font-medium ${recordText}`}
-                        title={`${prCount} personal ${prCount === 1 ? 'record' : 'records'} in this workout`}
-                      >
-                        <Trophy className="w-3.5 h-3.5" />
-                        {prCount} {prCount === 1 ? 'PR' : 'PRs'}
-                      </span>
-                    )}
-                  </span>
-                </span>
+              {/* The button is the name, so the heading holds nothing else; it is stretched over the whole row */}
+              <div className="relative p-4 flex items-start gap-3 rounded-2xl hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors duration-150">
+                <div className="min-w-0 flex-1">
+                  <h2 className="text-base font-semibold wrap-anywhere">
+                    <button
+                      type="button"
+                      onClick={() => toggleExpand(w.id)}
+                      aria-expanded={isExpanded}
+                      aria-describedby={`history-summary-${w.id}`}
+                      className="block w-full text-left cursor-pointer after:absolute after:inset-0 after:rounded-2xl focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-blue-500"
+                    >
+                      {w.name || 'Workout'}
+                    </button>
+                  </h2>
+                  <div id={`history-summary-${w.id}`}>
+                    <p className={`mt-0.5 text-sm ${muted}`}>
+                      {workoutDate.toLocaleDateString(undefined, {
+                        weekday: 'short',
+                        month: 'short',
+                        day: 'numeric',
+                        year: workoutDate.getFullYear() === new Date().getFullYear() ? undefined : 'numeric'
+                      })}
+                      , {workoutDate.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}
+                    </p>
+                    <p className="mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 text-sm tabular-nums text-slate-700 dark:text-slate-300">
+                      <span>{Math.round((w.durationSeconds || 0) / 60)} min</span>
+                      <span>{w.totalSets} {w.totalSets === 1 ? 'set' : 'sets'}</span>
+                      <span>{w.totalVolumeKg?.toLocaleString()} kg</span>
+                      {prCount > 0 && (
+                        <span className={`inline-flex items-center gap-1 font-medium ${recordText}`}>
+                          <Trophy className="w-3.5 h-3.5" />
+                          {prCount} {prCount === 1 ? 'PR' : 'PRs'}
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                </div>
                 <ChevronDown
                   className={`w-5 h-5 mt-0.5 shrink-0 transition-transform duration-200 ${muted} ${isExpanded ? 'rotate-180' : ''}`}
                 />
-              </button>
+              </div>
 
               {isExpanded && (
                 <div className="px-4 pb-3">
@@ -135,21 +134,18 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
                   <div className="md:columns-2 md:gap-8">
                     {w.exercises?.map((ex, i) => {
-                      const rawSets: any[] = Array.isArray(ex?.sets)
-                        ? ex.sets
-                        : (ex?.sets && typeof ex.sets === 'object'
-                          ? Object.values(ex.sets)
-                          : (typeof ex?.sets === 'number'
-                            ? Array.from({ length: ex.sets }).map((_, sIdx) => ({
-                                id: `s_${i}_${sIdx}`,
-                                setNumber: sIdx + 1,
-                                type: 'normal',
-                                weightKg: (ex as any).suggestedWeightKg || (ex as any).weightKg || 0,
-                                reps: (ex as any).repMin || (ex as any).reps || 10,
-                                completed: true
-                              }))
-                            : []));
-                      const completedCount = rawSets.filter(s => s && s.completed).length;
+                      const rawSets: any[] = ex?.sets && typeof ex.sets === 'object'
+                        ? Object.values(ex.sets)
+                        : setsOf(ex).map((s, sIdx) => ({
+                            ...s,
+                            id: `s_${i}_${sIdx}`,
+                            setNumber: sIdx + 1,
+                            weightKg: (ex as any).suggestedWeightKg || s.weightKg,
+                            reps: (ex as any).repMin || s.reps || 10
+                          }));
+                      const readableSets = rawSets.filter(s => s && typeof s === 'object');
+                      const completedCount = readableSets.filter(isSetDone).length;
+                      const skippedCount = readableSets.length - completedCount;
                       const isBWCompatible = isBodyweightExercise(ex.exerciseId, ex.exerciseName);
 
                       return (
@@ -162,6 +158,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                           </div>
                           <ol className="mt-1 text-sm tabular-nums">
                             {rawSets.map((s, sIdx) => {
+                              // Skipped here, not filtered before: records are looked up by a set's place in the list
+                              if (!isSetDone(s)) return null;
                               const setKey = s.id || `${ex.exerciseId}_${sIdx}`;
                               const setPRInfo = prInfo?.setPRs[setKey] || (s.isPR ? { isPR: true, prType: s.prType, detail: undefined } : undefined);
                               const weight = s.weightKg ?? 0;
@@ -172,12 +170,11 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                 : weight > 0
                                 ? `${weight} kg`
                                 : 'Bodyweight';
-                              const notDone = !s.completed && !weight && !s.reps;
                               return (
                                 <li key={s.id || sIdx} className="flex items-baseline gap-3 py-0.5">
                                   <span className={`w-4 shrink-0 ${muted}`}>{s.setNumber || sIdx + 1}</span>
-                                  <span className={notDone ? muted : undefined}>
-                                    {notDone ? 'Not done' : `${load} × ${s.reps ?? 0}`}
+                                  <span>
+                                    {load} × {s.reps ?? 0}
                                     {s.type && s.type !== 'normal' && <span className={muted}>, {s.type}</span>}
                                   </span>
                                   {setPRInfo?.isPR && (
@@ -193,6 +190,11 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                               );
                             })}
                           </ol>
+                          {skippedCount > 0 && (
+                            <p className={`text-sm tabular-nums ${muted}`}>
+                              {skippedCount} {skippedCount === 1 ? 'set' : 'sets'} skipped
+                            </p>
+                          )}
                         </section>
                       );
                     })}
@@ -217,7 +219,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       </>
                     ) : (
                       <>
-                        <button onClick={() => onRepeatWorkout(w)} className={btn.secondary} title="Start a workout with these exercises and weights">
+                        <button onClick={() => onRepeatWorkout(w)} className={`${btn.secondary} max-[360px]:px-2.5`} title="Start a workout with these exercises and weights">
                           <RotateCcw className="w-4 h-4" /> Repeat
                         </button>
                         <button onClick={() => setEditingWorkout(w)} className={`${btn.quiet} min-h-11 max-[360px]:px-2`} title="Change the date, exercises or sets">
@@ -243,7 +245,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             </p>
             {workouts.length === 0 && (
               <button onClick={onStartNewWorkout} className={`${btn.primary} mt-4`}>
-                <Plus className="w-4 h-4" /> Start workout
+                <Plus className="w-4 h-4" /> Blank workout
               </button>
             )}
           </div>

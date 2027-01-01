@@ -20,6 +20,17 @@ export const iconBtn =
 
 export const card = 'rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800';
 
+/**
+ * Phones only: stays at the bottom of the screen until its own place in the page scrolls into view.
+ * The strip under it hides what would show through the gap.
+ */
+export const docked =
+  "max-md:sticky max-md:z-20 max-md:after:content-[''] max-md:after:absolute max-md:after:top-[calc(100%+1px)] max-md:after:-inset-x-4 max-md:after:h-2 max-md:after:bg-slate-50 dark:max-md:after:bg-slate-950";
+/** Just above the tab bar */
+export const aboveTabBar = 'max-md:bottom-[calc(4rem+1px+var(--safe-area-bottom))]';
+/** Above the Resume bar, which is there while a workout runs */
+export const aboveResumeBar = 'max-md:bottom-[calc(8.375rem+var(--safe-area-bottom))]';
+
 /** 16 px text on phones: iOS zooms into anything smaller when it is focused */
 export const field =
   'w-full min-h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-500 dark:placeholder:text-slate-400 transition-colors duration-150 focus:outline-hidden focus:border-blue-500 focus:ring-2 focus:ring-blue-500/40 disabled:opacity-60';

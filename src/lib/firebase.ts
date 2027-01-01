@@ -17,6 +17,7 @@ import {
   connectFirestoreEmulator,
   Firestore
 } from 'firebase/firestore';
+import { connectFirestoreEmulator as connectDirect, initializeFirestore as initializeDirect } from 'firebase/firestore/lite';
 import type { FirebaseTarget, FirebaseTargetName } from '../../firebaseTarget';
 
 /**
@@ -77,6 +78,21 @@ function createFirestore(): Firestore {
 
 export const db = createFirestore();
 export const auth = getAuth(app);
+
+let direct: ReturnType<typeof initializeDirect> | undefined;
+
+/**
+ * A plain connection to the same database: no cache, no queue, and it only answers once the cloud
+ * did. `db` stops for good, until a reload, as soon as the browser refuses one of its localStorage
+ * writes; this one uses no storage at all, so it still works then.
+ */
+export function directDb() {
+  if (!direct) {
+    direct = initializeDirect(app, { ignoreUndefinedProperties: true }, firebaseConfig.firestoreDatabaseId);
+    if (firebaseTargetName === 'emulator') connectDirect(direct, '127.0.0.1', 8080);
+  }
+  return direct;
+}
 
 // Local testing against the Firebase Emulator Suite
 if (firebaseTargetName === 'emulator') {

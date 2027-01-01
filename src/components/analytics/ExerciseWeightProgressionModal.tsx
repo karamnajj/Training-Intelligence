@@ -11,6 +11,7 @@ import {
   ReferenceLine
 } from 'recharts';
 import { Trophy } from 'lucide-react';
+import { calculateEstimated1RM } from '../../lib/muscleMath';
 import { canonicalExerciseId } from '../../lib/exerciseDatabase';
 import { Modal } from '../ui/Modal';
 import { btn, muted, recordText, sectionTitle, segment, segments } from '../ui/styles';
@@ -98,10 +99,7 @@ export const ExerciseWeightProgressionModal: React.FC<ExerciseWeightProgressionM
               topReps = rVal;
             }
 
-            // Brzycki 1RM formula
-            const e1rm = rVal > 1 && wVal > 0
-              ? Math.round((wVal / (1.0278 - 0.0278 * Math.min(rVal, 12))) * 10) / 10
-              : wVal;
+            const e1rm = calculateEstimated1RM(wVal, rVal);
             if (e1rm > best1RM) {
               best1RM = e1rm;
             }
@@ -325,81 +323,84 @@ export const ExerciseWeightProgressionModal: React.FC<ExerciseWeightProgressionM
         </div>
       ) : (
         <>
-          <div className={`${segments} mt-5`} role="group" aria-label="What the chart shows">
-            {metrics.map(m => (
-              <button
-                key={m.id}
-                type="button"
-                aria-pressed={metricMode === m.id}
-                onClick={() => setMetricMode(m.id)}
-                className={segment(metricMode === m.id)}
-              >
-                {m.name}
-              </button>
-            ))}
-          </div>
+          {chartData.length === 1 ? (
+            <p className={`mt-5 text-sm text-pretty ${muted}`}>One workout so far. The chart starts with your next one.</p>
+          ) : (
+            <>
+              <div className={`${segments} mt-5`} role="group" aria-label="What the chart shows">
+                {metrics.map(m => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    aria-pressed={metricMode === m.id}
+                    onClick={() => setMetricMode(m.id)}
+                    className={segment(metricMode === m.id)}
+                  >
+                    {m.name}
+                  </button>
+                ))}
+              </div>
 
-          <div className={`mt-4 w-full h-60 sm:h-72 -ml-1 ${muted}`}>
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={chartData} margin={{ top: 20, right: 12, left: 0, bottom: 0 }}>
-                <CartesianGrid vertical={false} stroke="currentColor" opacity={0.2} />
-                <XAxis dataKey="dateFormatted" tick={{ fontSize: 12, fill: 'currentColor' }} tickLine={false} axisLine={false} />
-                <YAxis
-                  domain={yDomain}
-                  width={48}
-                  tick={{ fontSize: 12, fill: 'currentColor' }}
-                  tickLine={false}
-                  axisLine={false}
-                  tickFormatter={v => Number(v).toLocaleString()}
-                />
-                <Tooltip
-                  isAnimationActive={false}
-                  content={({ active, payload }) => {
-                    if (!active || !payload?.length) return null;
-                    const data = payload[0].payload as ProgressionPoint;
-                    return (
-                      <div className="p-3 min-w-44 rounded-xl shadow-lg border border-slate-700 bg-slate-900 text-slate-50 text-sm tabular-nums">
-                        <p className="font-semibold">{data.fullDate}</p>
-                        <p className="text-slate-300">{data.workoutName}</p>
-                        <p className="mt-1.5">
-                          {withUnit(data.weight)} × {data.reps}
-                          {data.isPR && <span className="ml-2 font-semibold text-amber-400">Record</span>}
-                        </p>
-                        {data.estimated1RM > 0 && <p className="text-slate-300">1RM {withUnit(data.estimated1RM)}</p>}
-                        {data.volume > 0 && <p className="text-slate-300">Total {withUnit(data.volume)}</p>}
-                      </div>
-                    );
-                  }}
-                />
-                {stats.maxWeight > 0 && metricMode === 'weight' && (
-                  <ReferenceLine
-                    y={stats.maxWeight}
-                    stroke="var(--color-amber-500)"
-                    strokeDasharray="4 4"
-                    label={{
-                      value: `Record ${stats.maxWeight} ${preferredUnit}`,
-                      position: 'insideBottomLeft',
-                      fill: 'currentColor',
-                      fontSize: 12
-                    }}
-                  />
-                )}
-                <Area
-                  type="monotone"
-                  dataKey={activeDataKey}
-                  stroke="var(--color-blue-600)"
-                  strokeWidth={2.5}
-                  fill="var(--color-blue-600)"
-                  fillOpacity={0.12}
-                  isAnimationActive={false}
-                  dot={{ r: 4, fill: 'var(--color-blue-600)', fillOpacity: 1, strokeWidth: 0 }}
-                  activeDot={{ r: 6, fill: 'var(--color-blue-600)', strokeWidth: 0 }}
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-          {chartData.length === 1 && (
-            <p className={`mt-2 text-sm ${muted}`}>One workout so far. The line starts with your next one.</p>
+              <div className={`mt-4 w-full h-60 sm:h-72 -ml-1 ${muted}`}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={chartData} margin={{ top: 20, right: 12, left: 0, bottom: 0 }}>
+                    <CartesianGrid vertical={false} stroke="currentColor" opacity={0.2} />
+                    <XAxis dataKey="dateFormatted" tick={{ fontSize: 12, fill: 'currentColor' }} tickLine={false} axisLine={false} />
+                    <YAxis
+                      domain={yDomain}
+                      width={48}
+                      tick={{ fontSize: 12, fill: 'currentColor' }}
+                      tickLine={false}
+                      axisLine={false}
+                      tickFormatter={v => Number(v).toLocaleString()}
+                    />
+                    <Tooltip
+                      isAnimationActive={false}
+                      content={({ active, payload }) => {
+                        if (!active || !payload?.length) return null;
+                        const data = payload[0].payload as ProgressionPoint;
+                        return (
+                          <div className="p-3 min-w-44 rounded-xl shadow-lg border border-slate-700 bg-slate-900 text-slate-50 text-sm tabular-nums">
+                            <p className="font-semibold">{data.fullDate}</p>
+                            <p className="text-slate-300">{data.workoutName}</p>
+                            <p className="mt-1.5">
+                              {withUnit(data.weight)} × {data.reps}
+                              {data.isPR && <span className="ml-2 font-semibold text-amber-400">Record</span>}
+                            </p>
+                            {data.estimated1RM > 0 && <p className="text-slate-300">1RM {withUnit(data.estimated1RM)}</p>}
+                            {data.volume > 0 && <p className="text-slate-300">Total {withUnit(data.volume)}</p>}
+                          </div>
+                        );
+                      }}
+                    />
+                    {stats.maxWeight > 0 && metricMode === 'weight' && (
+                      <ReferenceLine
+                        y={stats.maxWeight}
+                        stroke="var(--color-amber-500)"
+                        strokeDasharray="4 4"
+                        label={{
+                          value: `Record ${stats.maxWeight} ${preferredUnit}`,
+                          position: 'insideBottomLeft',
+                          fill: 'currentColor',
+                          fontSize: 12
+                        }}
+                      />
+                    )}
+                    <Area
+                      type="monotone"
+                      dataKey={activeDataKey}
+                      stroke="var(--color-blue-600)"
+                      strokeWidth={2.5}
+                      fill="var(--color-blue-600)"
+                      fillOpacity={0.12}
+                      isAnimationActive={false}
+                      dot={{ r: 4, fill: 'var(--color-blue-600)', fillOpacity: 1, strokeWidth: 0 }}
+                      activeDot={{ r: 6, fill: 'var(--color-blue-600)', strokeWidth: 0 }}
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            </>
           )}
 
           <h3 className={`${sectionTitle} mt-6`}>Every workout</h3>

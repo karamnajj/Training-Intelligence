@@ -5,12 +5,16 @@ import {
   AIWorkoutPlan,
   AIMessage,
   MuscleId,
+  PlanRequest,
   UserProfile
 } from '../../types';
 import { api } from '../../lib/api';
 import { formatTimeSinceTraining, getMuscleBroName } from '../../lib/muscleMath';
 import { ArrowDown, ArrowUp, Bookmark, Loader2, Play, RotateCcw } from 'lucide-react';
-import { repRange } from '../ui/format';
+import { RECOVERY_LOOK } from '../bodymap/recoveryLook';
+import { repRange, restText } from '../ui/format';
+import { planRequestFor } from './workoutRequest';
+import { MAKE_IT_45, currentReplies, unansweredText } from './unanswered';
 import { btn, card, chip, field, label, muted, pageTitle, sectionTitle, segment, segments, selectField } from '../ui/styles';
 
 interface AITrainerProps {
@@ -89,7 +93,7 @@ const PlanCard: React.FC<{
           <span className="min-w-0">
             <span className="font-medium">{ex.exerciseName}</span>
             <span className={`block text-xs tabular-nums ${muted}`}>
-              {ex.sets} sets of {repRange(ex.repMin, ex.repMax)}, rest {ex.restSeconds}s
+              {ex.sets} {ex.sets === 1 ? 'set' : 'sets'} of {repRange(ex.repMin, ex.repMax)} {ex.repMax === 1 ? 'rep' : 'reps'}, rest {restText(ex.restSeconds)}
             </span>
           </span>
           {Boolean(ex.suggestedWeightKg && ex.suggestedWeightKg > 0) && (
@@ -109,6 +113,11 @@ const PlanCard: React.FC<{
   </section>
 );
 
+const planReplies = ({ durationMinutes }: PlanRequest) => [
+  ...(durationMinutes === 45 ? [] : [MAKE_IT_45]),
+  'Which muscles are neglected?'
+];
+
 export const AITrainer: React.FC<AITrainerProps> = ({
   radar,
   musclesData,
@@ -119,13 +128,13 @@ export const AITrainer: React.FC<AITrainerProps> = ({
 }) => {
   const getDefaultWelcome = useCallback((): AIMessage => {
     const firstName = userProfile?.name?.trim().split(/\s+/)[0];
-    const readyMuscles = radar.recoveredMuscles.slice(0, 3).map(m => getMuscleBroName(m.name).toLowerCase()).join(', ') || 'upper body';
+    const readyMuscles = radar.recoveredMuscles.slice(0, 3).map(m => getMuscleBroName(m.name).toLowerCase()).join(', ');
 
     return {
       id: 'msg_welcome',
       sender: 'assistant',
       timestamp: new Date().toISOString(),
-      text: `Hi${firstName ? ` ${firstName}` : ''}, ready to train?\n\nRecovered today: ${readyMuscles}. A good fit is ${radar.suggestedFocusToday.title}.\n\nTell me how you feel or what you want to train.`,
+      text: `Hi${firstName ? ` ${firstName}` : ''}, ready to train?\n\n${readyMuscles ? `Recovered today: ${readyMuscles}. ` : ''}A good fit is ${radar.suggestedFocusToday.title}.\n\nTell me how you feel or what you want to train.`,
       suggestedActions: [
         'What should I train today?',
         'How was my last workout?',
@@ -138,6 +147,8 @@ export const AITrainer: React.FC<AITrainerProps> = ({
   const [messages, setMessages] = useState<AIMessage[]>([getDefaultWelcome()]);
   const [inputMessage, setInputMessage] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const isAskingRef = useRef(false); // at once, so a double tap can't ask twice
+  const [requestFailed, setRequestFailed] = useState(false);
 
   // Auto-scroll and user scroll tracking refs & state
   const messagesContainerRef = useRef<HTMLDivElement>(null);
@@ -232,9 +243,9 @@ export const AITrainer: React.FC<AITrainerProps> = ({
     scrollToBottom('smooth');
   };
 
-  const handleSendMessage = async (textToSend?: string) => {
+  const handleSendMessage = (textToSend?: string) => {
     const text = (textToSend || inputMessage).trim();
-    if (!text || isLoading) return;
+    if (!text || isAskingRef.current) return;
 
     const userMsg: AIMessage = {
       id: `msg_user_${Date.now()}`,
@@ -248,20 +259,30 @@ export const AITrainer: React.FC<AITrainerProps> = ({
     setShowScrollBottomBtn(false);
     appendMessage(userMsg);
     setInputMessage('');
+    void answer(text, messages);
+  };
+
+  /** Asks again for the message that got no answer. It is already in the chat, so it is not added again. */
+  const handleRetry = () => {
+    const text = unansweredText(messages);
+    if (text === null) return;
+    messagesContainerRef.current?.focus({ preventScroll: true }); // the Retry button goes away
+    void answer(text, messages.slice(0, -1));
+  };
+
+  /** Adds the coach's answer to `text`. When it fails nothing is added, and the chat offers Retry. */
+  const answer = async (text: string, earlier: AIMessage[]) => {
+    if (isAskingRef.current) return;
+    isAskingRef.current = true;
     setIsLoading(true);
+    setRequestFailed(false);
 
     try {
-      // Check if user is asking to generate a workout
-      if (
-        text.toLowerCase().includes('generate') ||
-        text.toLowerCase().includes('create workout') ||
-        text.toLowerCase().includes('workout for today')
-      ) {
-        const plan = await api.generateAIWorkout({
-          focus: customFocus,
-          durationMinutes: customDuration,
-          equipment: customEquipment
-        });
+      // What the message leaves out comes from the form, which itself stays as it was
+      const form = { focus: customFocus, durationMinutes: customDuration, equipment: customEquipment };
+      const request = planRequestFor(text, earlier, form);
+      if (request) {
+        const plan = await api.generateAIWorkout(request);
         setActivePlanPreview(plan);
 
         const aiMsg: AIMessage = {
@@ -270,11 +291,12 @@ export const AITrainer: React.FC<AITrainerProps> = ({
           timestamp: new Date().toISOString(),
           text: `Here is a plan for ${plan.name} (${plan.durationMinutes} min):\n\n${plan.rationale}`,
           recommendedWorkout: plan,
-          suggestedActions: ['Start this workout now', 'Adjust duration to 45 mins', 'Which muscles are neglected?']
+          planRequest: request,
+          suggestedActions: planReplies(request)
         };
         appendMessage(aiMsg);
       } else {
-        const response = await api.askAICoach(text, messages);
+        const response = await api.askAICoach(text, earlier);
         const aiMsg: AIMessage = {
           id: `msg_ai_${Date.now()}`,
           sender: 'assistant',
@@ -287,15 +309,11 @@ export const AITrainer: React.FC<AITrainerProps> = ({
         };
         appendMessage(aiMsg);
       }
-    } catch (err: any) {
-      const errorMsg: AIMessage = {
-        id: `msg_err_${Date.now()}`,
-        sender: 'assistant',
-        timestamp: new Date().toISOString(),
-        text: `I couldn't reach the coach just now, so please try again in a moment. From your workouts, ${radar.suggestedFocusToday.title} is a good choice today.`
-      };
-      appendMessage(errorMsg);
+    } catch (err) {
+      console.error(err);
+      setRequestFailed(true);
     } finally {
+      isAskingRef.current = false;
       setIsLoading(false);
     }
   };
@@ -304,11 +322,8 @@ export const AITrainer: React.FC<AITrainerProps> = ({
     setIsGeneratingWorkout(true);
     setGenerateFailed(false);
     try {
-      const plan = await api.generateAIWorkout({
-        focus: customFocus,
-        durationMinutes: customDuration,
-        equipment: customEquipment
-      });
+      const request = { focus: customFocus, durationMinutes: customDuration, equipment: customEquipment };
+      const plan = await api.generateAIWorkout(request);
       setActivePlanPreview(plan);
 
       const aiMsg: AIMessage = {
@@ -316,7 +331,9 @@ export const AITrainer: React.FC<AITrainerProps> = ({
         sender: 'assistant',
         timestamp: new Date().toISOString(),
         text: `Here is a plan for ${plan.name} (~${plan.durationMinutes} min).\n\n${plan.rationale}`,
-        recommendedWorkout: plan
+        recommendedWorkout: plan,
+        planRequest: request,
+        suggestedActions: planReplies(request)
       };
       appendMessage(aiMsg);
     } catch (err) {
@@ -329,17 +346,16 @@ export const AITrainer: React.FC<AITrainerProps> = ({
 
   // Only the latest suggestions: older ones are about something already answered
   const lastWithActions = messages.reduce((last, m, i) => (m.sender === 'assistant' && m.suggestedActions ? i : last), -1);
+  const noAnswer = !isLoading && unansweredText(messages) !== null;
 
   const recoveryLists = [
     {
       title: 'Ready to train',
-      dot: 'bg-emerald-500',
       muscles: radar.recoveredMuscles.slice(0, 4),
       empty: 'Nothing is fully recovered yet.'
     },
     {
       title: 'Let these rest',
-      dot: 'bg-rose-500',
       muscles: radar.highExposureMuscles,
       empty: 'No muscle needs rest right now.'
     }
@@ -374,8 +390,7 @@ export const AITrainer: React.FC<AITrainerProps> = ({
             mobileSubTab === 'tools' ? 'hidden lg:flex' : 'flex'
           }`}
         >
-          {/* The space at the end on phones is for the floating Workout button */}
-          <div ref={messagesContainerRef} onScroll={handleScroll} className="flex-1 px-4 sm:px-6 pt-4 pb-20 md:pb-6 overflow-y-auto overscroll-contain space-y-5" aria-live="polite">
+          <div ref={messagesContainerRef} tabIndex={-1} onScroll={handleScroll} className="flex-1 px-4 sm:px-6 pt-4 pb-6 focus:outline-hidden overflow-y-auto overscroll-contain space-y-5" aria-live="polite">
             {messages.map((msg, index) => {
               const isAssistant = msg.sender === 'assistant';
               return isAssistant ? (
@@ -393,7 +408,7 @@ export const AITrainer: React.FC<AITrainerProps> = ({
                   )}
                   {index === lastWithActions && !isLoading && (
                     <div className="flex flex-wrap gap-2">
-                      {msg.suggestedActions!.map((action, aIdx) => (
+                      {currentReplies(msg.suggestedActions).map((action, aIdx) => (
                         <button
                           key={aIdx}
                           onClick={() => handleSendMessage(action)}
@@ -419,6 +434,17 @@ export const AITrainer: React.FC<AITrainerProps> = ({
                 <Loader2 className="w-4 h-4 animate-spin" />
                 Looking at your workouts…
               </p>
+            )}
+
+            {noAnswer && (
+              <div role="alert" className="py-1.5 pl-4 pr-1.5 flex items-center justify-between gap-3 rounded-xl text-sm bg-rose-50 text-rose-800 dark:bg-rose-950/50 dark:text-rose-200">
+                <p className="py-1.5">
+                  {requestFailed ? "Couldn't reach the coach. Check your connection and try again." : 'This message has no answer yet.'}
+                </p>
+                <button type="button" onClick={handleRetry} className={`${btn.secondary} shrink-0`}>
+                  <RotateCcw className="w-4 h-4" /> Retry
+                </button>
+              </div>
             )}
           </div>
 
@@ -532,17 +558,18 @@ export const AITrainer: React.FC<AITrainerProps> = ({
           </section>
 
           <section className="px-1" aria-label="Recovery today">
-            {recoveryLists.map(({ title, dot, muscles, empty }) => (
+            {recoveryLists.map(({ title, muscles, empty }) => (
               <div key={title} className="mb-5 last:mb-0">
-                <h2 className={`${sectionTitle} flex items-center gap-2`}>
-                  <span className={`w-2.5 h-2.5 rounded-full ${dot}`} />
-                  {title}
-                </h2>
+                <h2 className={sectionTitle}>{title}</h2>
                 {muscles.length > 0 ? (
                   <ul className="mt-1 divide-y divide-slate-200 dark:divide-slate-800">
                     {muscles.map(m => (
                       <li key={m.muscleId} className="py-2 flex justify-between gap-3 text-sm">
-                        <span className="font-medium">{getMuscleBroName(m.name)}</span>
+                        <span className="flex items-center gap-2 font-medium">
+                          {/* The same colour as on the body map */}
+                          <span className={`w-2.5 h-2.5 shrink-0 rounded-full ${RECOVERY_LOOK[(musclesData[m.muscleId] || m).freshnessStatus].dotClass}`} />
+                          {getMuscleBroName(m.name)}
+                        </span>
                         <span className={muted}>{formatTimeSinceTraining(m.daysSinceTraining, m.lastTrainedAt, new Date(), true)}</span>
                       </li>
                     ))}

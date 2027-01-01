@@ -7,10 +7,11 @@ import {
   MuscleId,
   UserProfile
 } from '../../types';
+import { exerciseVolumeKg } from '../../lib/workoutCounts';
 import { getMuscleBroName, generateCoachInsight, calculateAthleteAge } from '../../lib/muscleMath';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 import { ArrowRight, ChevronRight, Flame, Search, Snowflake, TrendingUp, X } from 'lucide-react';
-import { plainText } from '../ui/format';
+import { kg, plainText } from '../ui/format';
 import { btn, card, field, iconBtn, muted, pageTitle, recordText, sectionTitle, selectField } from '../ui/styles';
 import { chartTooltip } from './chartStyle';
 import { ExerciseWeightProgressionModal } from './ExerciseWeightProgressionModal';
@@ -84,17 +85,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   for (const w of workouts) {
     for (const ex of w.exercises || []) {
       const exName = (ex.exerciseName || ex.exerciseId || '').toLowerCase();
-      const rawSets: any[] = Array.isArray(ex?.sets)
-        ? ex.sets
-        : (ex?.sets && typeof ex.sets === 'object'
-          ? Object.values(ex.sets)
-          : (typeof ex?.sets === 'number'
-            ? Array.from({ length: ex.sets }).map(() => ({ completed: true, weightKg: (ex as any).suggestedWeightKg || (ex as any).weightKg || 0, reps: (ex as any).repMin || (ex as any).reps || 10 }))
-            : []));
-      const exVol = rawSets.reduce(
-        (sum, s) => sum + (s && s.completed && s.type !== 'warmup' ? (Number(s.weightKg) || 0) * (Number(s.reps) || 0) : 0),
-        0
-      );
+      const exVol = exerciseVolumeKg(ex);
       if (
         exName.includes('press') ||
         exName.includes('push') ||
@@ -250,9 +241,9 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
         {/* What the coach makes of it */}
         <section className={`${card} p-4 sm:p-5 flex flex-col`} aria-labelledby="coach-insight-title">
           <p className={`text-sm ${muted}`}>From your coach: {plainText(coachInsight.badge)}</p>
-          <h2 id="coach-insight-title" className={`${sectionTitle} mt-0.5`}>{plainText(coachInsight.title)}</h2>
-          <p className="mt-2 text-sm leading-relaxed text-slate-700 dark:text-slate-300">{plainText(coachInsight.summary)}</p>
-          <p className="mt-2 text-sm leading-relaxed text-slate-700 dark:text-slate-300">
+          <h2 id="coach-insight-title" className={`${sectionTitle} mt-0.5 text-balance`}>{plainText(coachInsight.title)}</h2>
+          <p className="mt-2 text-sm leading-relaxed text-pretty text-slate-700 dark:text-slate-300">{plainText(coachInsight.summary)}</p>
+          <p className="mt-2 text-sm leading-relaxed text-pretty text-slate-700 dark:text-slate-300">
             <strong className="font-semibold text-slate-900 dark:text-white">Next: </strong>
             {plainText(coachInsight.actionItem)}
           </p>
@@ -288,7 +279,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       <div className="grid lg:grid-cols-[2fr_1fr] gap-6">
         <section className={`${card} p-4 sm:p-5 min-w-0`} aria-labelledby="volume-title">
           <h2 id="volume-title" className={sectionTitle}>Weight lifted per workout</h2>
-          <p className={`text-sm ${muted}`}>In kg, your last {Math.max(volumeChartData.length, 1) === 1 ? 'workout' : `${volumeChartData.length} workouts`}</p>
+          <p className={`text-sm text-pretty ${muted}`}>In kg, your last {Math.max(volumeChartData.length, 1) === 1 ? 'workout' : `${volumeChartData.length} workouts`}</p>
           <div className={`mt-4 h-56 sm:h-64 -ml-2 ${muted}`}>
             {volumeChartData.length > 0 ? (
               <ResponsiveContainer width="100%" height="100%">
@@ -312,7 +303,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
 
         <section className={`${card} p-4 sm:p-5`} aria-labelledby="split-title">
           <h2 id="split-title" className={sectionTitle}>Push, pull and legs</h2>
-          <p className={`text-sm ${muted}`}>Where the weight went, all time</p>
+          <p className={`text-sm text-pretty ${muted}`}>Where the weight went, all time</p>
           <dl className="mt-4 space-y-4">
             {split.map(({ name, value }) => (
               <div key={name}>
@@ -336,9 +327,10 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
 
       <section className={`${card} p-4 sm:p-5`} aria-labelledby="sets-title">
         <h2 id="sets-title" className={sectionTitle}>Sets per muscle, last 7 days</h2>
-        <p className={`text-sm ${muted}`}>
-          Most people grow best on 10 to 20 hard sets a week,{' '}
-          <span className="inline-block align-middle w-4 h-2.5 rounded-xs bg-slate-300 dark:bg-slate-700" aria-hidden="true" /> the marked range.
+        <p className={`text-sm text-pretty ${muted}`}>Each bar shows how many hard sets a muscle got.</p>
+        <p className={`mt-1 flex items-start gap-2 text-sm ${muted}`}>
+          <span className="shrink-0 mt-[0.3125rem] w-4 h-2.5 rounded-xs bg-slate-300 dark:bg-slate-700" aria-hidden="true" />
+          10 to 20 hard sets a week, where most people grow best
         </p>
         <ul className="mt-3 md:columns-2 md:gap-10">
           {muscleVolumeData.map(m => (
@@ -365,7 +357,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
         <h2 id="records-title" className={sectionTitle}>
           Personal records <span className={`font-normal tabular-nums ${muted}`}>{filteredPRs.length}</span>
         </h2>
-        <p className={`text-sm ${muted}`}>Tap a lift to see its progress. 1RM is the most you could likely lift once.</p>
+        <p className={`text-sm text-pretty ${muted}`}>Tap a lift to see its progress. 1RM is the most you could likely lift once.</p>
 
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <div className="relative w-full sm:w-auto sm:flex-1">
@@ -487,10 +479,10 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                       </button>
                     </td>
                     <td className={`px-2 text-right whitespace-nowrap ${muted}`}>
-                      {pr.maxWeightKg === 0 ? `BW × ${pr.maxReps}` : `${pr.maxWeightKg} kg × ${pr.maxReps}`}
+                      {pr.maxWeightKg === 0 ? `BW × ${pr.maxReps}` : `${kg(pr.maxWeightKg)} × ${pr.maxReps}`}
                     </td>
                     <td className={`pl-2 text-right whitespace-nowrap font-semibold ${pr.maxWeightKg === 0 ? '' : recordText}`}>
-                      {pr.maxWeightKg === 0 ? `${pr.maxReps} reps` : `${pr.estimated1RMKg} kg`}
+                      {pr.maxWeightKg === 0 ? `${pr.maxReps} reps` : kg(pr.estimated1RMKg)}
                     </td>
                     <td className={`pl-4 text-right whitespace-nowrap max-sm:hidden ${muted}`}>{date}</td>
                   </tr>

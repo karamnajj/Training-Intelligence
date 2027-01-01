@@ -29,7 +29,14 @@ import {
   FieldPath,
   DocumentData
 } from 'firebase/firestore';
-import { db } from './firebase';
+import {
+  collection as directCollection,
+  doc as directDoc,
+  getDoc as getDocDirect,
+  getDocs as getDocsDirect,
+  runTransaction as runDirectTransaction
+} from 'firebase/firestore/lite';
+import { db, directDb } from './firebase';
 import { Workout, WorkoutTemplate, UserProfile, AIMessage } from '../types';
 import { isDemoWorkoutId, isGenuineWorkout } from './storageVault';
 import { deserializeWorkout, normalizeDate, plain, serializeTemplate, serializeWorkout, toSafeId, withReadableDates } from './serialize';
@@ -60,43 +67,75 @@ export interface AthleteSnapshotHandlers {
 }
 
 export function subscribeToAthleteData(uid: string, h: AthleteSnapshotHandlers): () => void {
-  const unsubs = [
-    onSnapshot(
-      collection(db, 'users', uid, 'workouts'),
-      { includeMetadataChanges: false },
-      snap => {
-        const list: Workout[] = [];
-        snap.forEach(d => {
-          const w = deserializeWorkout(d.id, d.data());
-          if (w && !isDemoWorkoutId(w.id)) list.push(w);
-        });
-        const confirmedIds = snap.docs.filter(d => !d.metadata.hasPendingWrites).map(d => d.id);
-        h.onWorkouts(sortWorkoutsNewestFirst(list), snap.metadata.fromCache, confirmedIds);
-      },
-      err => h.onError(err)
-    ),
-    onSnapshot(
-      collection(db, 'users', uid, 'templates'),
-      snap => h.onTemplates(snap.docs.map(d => ({ ...(d.data() as WorkoutTemplate), id: d.data().id || d.id }))),
-      err => h.onError(err)
-    ),
-    onSnapshot(
-      doc(db, 'users', uid),
-      snap => {
-        if (!snap.exists()) {
-          h.onAccount(null);
-          return;
-        }
-        const data = snap.data();
-        h.onAccount({
-          profile: data.profile ? { ...DEFAULT_USER_PROFILE, ...data.profile } : null,
-          username: data.username
-        });
-      },
-      err => h.onError(err)
-    )
-  ];
-  return () => unsubs.forEach(u => u());
+  type Entry = { id: string; data(): Record<string, any> | undefined };
+  const workoutsIn = (docs: Entry[]) =>
+    sortWorkoutsNewestFirst(
+      docs.map(d => deserializeWorkout(d.id, d.data()!)).filter((w): w is Workout => Boolean(w) && !isDemoWorkoutId(w!.id))
+    );
+  const templatesIn = (docs: Entry[]) =>
+    docs.map(d => ({ ...(d.data() as WorkoutTemplate), id: d.data()!.id || d.id }));
+  const accountIn = (data: Record<string, any> | undefined) =>
+    data ? { profile: data.profile ? { ...DEFAULT_USER_PROFILE, ...data.profile } : null, username: data.username } : null;
+
+  const unsubs: Array<() => void> = [];
+  let closed = false;
+  // `db` throws on every call once it has stopped (see directDb), also when a listener is closed.
+  // An error from here would take the whole page down, and the listener is gone either way.
+  const close = () => {
+    closed = true;
+    for (const unsub of unsubs.splice(0)) {
+      try {
+        unsub();
+      } catch (err) {
+        console.warn('[Firestore] Already stopped while closing the live data:', err);
+      }
+    }
+  };
+
+  /** No live updates any more, but whoever signs in now still gets their own data, once. */
+  const readOnce = async () => {
+    const direct = directDb();
+    const [workouts, templates, account] = await Promise.all([
+      getDocsDirect(directCollection(direct, 'users', uid, 'workouts')),
+      getDocsDirect(directCollection(direct, 'users', uid, 'templates')),
+      getDocDirect(directDoc(direct, 'users', uid))
+    ]);
+    if (closed) return;
+    h.onWorkouts(workoutsIn(workouts.docs), false, workouts.docs.map(d => d.id));
+    h.onTemplates(templatesIn(templates.docs));
+    h.onAccount(accountIn(account.data()));
+    h.onError(new Error('this page can no longer sync. Finish any workout in progress, then reload the page'));
+  };
+
+  try {
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'users', uid, 'workouts'),
+        { includeMetadataChanges: false },
+        snap => {
+          const confirmedIds = snap.docs.filter(d => !d.metadata.hasPendingWrites).map(d => d.id);
+          h.onWorkouts(workoutsIn(snap.docs), snap.metadata.fromCache, confirmedIds);
+        },
+        err => h.onError(err)
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'users', uid, 'templates'),
+        snap => h.onTemplates(templatesIn(snap.docs)),
+        err => h.onError(err)
+      )
+    );
+    unsubs.push(onSnapshot(doc(db, 'users', uid), snap => h.onAccount(accountIn(snap.data())), err => h.onError(err)));
+  } catch (err) {
+    console.error('[Firestore] Live data could not start:', err);
+    close();
+    closed = false;
+    readOnce().catch(e => {
+      if (!closed) h.onError(e);
+    });
+  }
+  return close;
 }
 
 // ---------------------------------------------------------------------------
@@ -195,6 +234,33 @@ export async function saveWorkout(uid: string, workout: Workout, mustExist = fal
     await setDoc(ref, data);
   }
   return { ...workout, id: data.id, userId: uid };
+}
+
+/**
+ * Saves a workout without this device's cache or queue. Resolves only once the cloud has it, and a
+ * try that arrives late can't replace a newer copy: the cloud refuses it if the workout changed since.
+ * mustExist: as in saveWorkout. notBefore: an earlier change may still be queued on this device; if
+ * the cloud has nothing from then or later, this is refused with 'earlier-change', because that
+ * change would land on top of it. check: throws when this save is no longer wanted.
+ */
+export async function saveWorkoutDirect(
+  uid: string,
+  workout: Workout,
+  { mustExist, notBefore, check }: { mustExist: boolean; notBefore?: string; check: () => void }
+): Promise<void> {
+  const data = serializeWorkout(uid, workout);
+  const direct = directDb();
+  const ref = directDoc(direct, 'users', uid, 'workouts', data.id);
+  await runDirectTransaction(direct, async tx => {
+    const snap = await tx.get(ref);
+    check();
+    if (mustExist && !snap.exists()) throw Object.assign(new Error('Deleted on another device'), { code: 'not-found' });
+    const inCloud = Date.parse(normalizeDate(snap.data()?.updatedAt) || '') || 0;
+    if (notBefore && inCloud < Date.parse(notBefore)) {
+      throw Object.assign(new Error('An earlier change is still waiting'), { code: 'earlier-change' });
+    }
+    tx.set(ref, data);
+  });
 }
 
 /**

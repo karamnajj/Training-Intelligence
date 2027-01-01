@@ -9,10 +9,11 @@ import {
   Exercise
 } from '../../types';
 import { BodyMap } from '../bodymap/BodyMap';
+import { daysAWeek, goalLabel } from '../../lib/profileChoices';
 import { getRecoveryPercentage, MUSCLE_CATALOG } from '../../lib/muscleMath';
 import { ExerciseSelectorModal } from '../workout/ExerciseSelectorModal';
 import { BarChart3, Dumbbell, Flame, MessageCircle, Play, Plus, RotateCcw, Snowflake } from 'lucide-react';
-import { btn, card, muted } from '../ui/styles';
+import { aboveTabBar, btn, card, docked, muted } from '../ui/styles';
 import { StreakCalendarModal } from './StreakCalendarModal';
 import { recentAlternatives } from './recentAlternatives';
 import { SuggestedWorkoutMeta } from '../../lib/workoutRecommendation';
@@ -31,6 +32,8 @@ interface DashboardProps {
   personalRecords?: PersonalRecord[];
   onStartTemplate?: (templateId: string) => void;
   onRepeatWorkout?: (workout: Workout) => void;
+  /** The Resume bar is showing: Start then keeps its place in the page instead of staying above the tab bar */
+  workoutRunning?: boolean;
   onNavigateToHistory?: () => void;
   onNavigateToAnalytics?: () => void;
 }
@@ -47,13 +50,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onOpenProfileModal,
   onNavigateToAnalytics,
   recentWorkouts = [],
-  onRepeatWorkout
+  onRepeatWorkout,
+  workoutRunning = false
 }) => {
   const [selectorModalConfig, setSelectorModalConfig] = useState<{
     isOpen: boolean;
     initialCategory?: string;
     initialMuscleId?: MuscleId;
   } | null>(null);
+  const [muscleCardOpen, setMuscleCardOpen] = useState(false);
   const [isStreakCalendarOpen, setIsStreakCalendarOpen] = useState(false);
 
   // Calculate average recovery readiness score across all muscles 
@@ -65,6 +70,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
     return Math.max(0, Math.min(100, avg));
   }, [musclesData]);
 
+  const goal = goalLabel(userProfile.primaryGoal);
+  // It can include muscles that are still at 70%, so it is not called recovered
+  const source = suggestedMeta?.sourceLabel === 'Recovery pick' ? 'Based on recovery' : suggestedMeta?.sourceLabel;
   const streakDays = radar?.streakDays ?? 0;
   const workedOutToday = radar?.streakState?.workedOutToday;
   const isFrozen = radar?.streakState?.isFrozen;
@@ -95,8 +103,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </h1>
           <p className={`text-sm tabular-nums ${muted}`}>
             <span className="font-medium text-slate-900 dark:text-white">{overallRecoveryScore}% recovered</span>
-            <span className="max-[360px]:hidden">, goal {userProfile.trainingDaysPerWeek || 4} days a week</span>
-            <span className="hidden sm:inline">, {(userProfile.primaryGoal || 'hypertrophy').replace(/_/g, ' ')}</span>
+            <span className="max-[360px]:hidden">, goal {daysAWeek(userProfile.trainingDaysPerWeek || 4)}</span>
+            <span className="hidden sm:inline">, {goal.charAt(0).toLowerCase() + goal.slice(1)}</span>
           </p>
         </div>
 
@@ -122,7 +130,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </button>
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] lg:gap-12 items-start">
+      {/* On phones these wrappers are `contents`: a sticky box can't leave its own grid cell, and Start has to
+          stay in view along the whole page */}
+      <div className="max-md:contents md:grid md:gap-6 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] lg:gap-12 md:items-start">
         <BodyMap
           musclesData={musclesData}
           onTrainMuscle={mId => {
@@ -135,49 +145,70 @@ export const Dashboard: React.FC<DashboardProps> = ({
           }}
           defaultView="both"
           hideHeader={false}
+          onCardToggle={setMuscleCardOpen}
+          workoutRunning={workoutRunning}
         />
 
-        <div className="space-y-3">
-          <section className={`${card} p-4 sm:p-5`} aria-labelledby="suggested-workout-title">
-            <p className={`text-sm ${muted}`}>
-              Suggested for today
-              {suggestedMeta?.sourceLabel && <span>, {suggestedMeta.sourceLabel.charAt(0).toLowerCase() + suggestedMeta.sourceLabel.slice(1)}</span>}
-            </p>
-            <h2 id="suggested-workout-title" className="mt-0.5 text-xl font-bold text-balance wrap-anywhere">
-              {radar.suggestedFocusToday.title}
-            </h2>
-            <p className={`mt-1.5 text-sm leading-relaxed ${muted}`}>{radar.suggestedFocusToday.rationale}</p>
-            <button
-              id="fitbod-start-workout-main-btn"
-              onClick={onStartRecommendedWorkout}
-              className={`${btn.primary} mt-4 w-full min-h-12 text-base`}
+        <div className="max-md:contents md:space-y-3">
+          <section
+            className={`${card} sm:p-5 max-md:contents md:flex md:flex-col`}
+            aria-labelledby="suggested-workout-title"
+          >
+            {/* On a phone this stays above the tab bar until its own place scrolls into view. While a workout runs
+                the Resume bar is there instead, and while a muscle is chosen its card is. */}
+            <div
+              className={`${card} p-3 mt-4 md:contents ${
+                workoutRunning || muscleCardOpen ? '' : `${docked} ${aboveTabBar}`
+              }`}
             >
-              <Play className="w-4 h-4 fill-current" />
-              Start workout
-            </button>
-
-            {alternatives.length > 0 && onRepeatWorkout && (
-              <div className="mt-5 pt-4 border-t border-slate-200 dark:border-slate-800">
-                <h3 className="text-sm font-semibold">Or repeat a recent one</h3>
-                <ul className="mt-1 -mx-2">
-                  {alternatives.map(alt => (
-                    <li key={alt.id}>
-                      <button
-                        type="button"
-                        onClick={() => onRepeatWorkout(alt.workout)}
-                        className="w-full min-h-11 px-2 py-1.5 flex items-center gap-3 rounded-xl text-sm font-medium text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 active:bg-slate-200 dark:active:bg-slate-700 transition-colors duration-150 cursor-pointer"
-                      >
-                        <RotateCcw className={`w-4 h-4 shrink-0 ${muted}`} />
-                        <span className="min-w-0 wrap-anywhere">{alt.label}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+              <div className="md:order-1">
+                <p className={`text-xs truncate md:text-sm md:whitespace-normal ${muted}`}>
+                  Suggested for today
+                  {source && <span>, {source.charAt(0).toLowerCase() + source.slice(1)}</span>}
+                </p>
+                <h2
+                  id="suggested-workout-title"
+                  className="mt-0.5 text-base font-bold max-md:leading-snug max-md:line-clamp-3 md:text-xl md:text-balance wrap-anywhere"
+                >
+                  {radar.suggestedFocusToday.title}
+                </h2>
               </div>
-            )}
+              <button
+                id="fitbod-start-workout-main-btn"
+                onClick={onStartRecommendedWorkout}
+                className={`${btn.primary} mt-2 md:mt-4 md:order-3 w-full min-h-12 text-base`}
+              >
+                <Play className="w-4 h-4 fill-current" />
+                Start workout
+              </button>
+            </div>
+
+            <div className={`${card} p-4 mt-3 md:contents`}>
+              <p className={`md:mt-1.5 md:order-2 text-sm leading-relaxed ${muted}`}>{radar.suggestedFocusToday.rationale}</p>
+
+              {alternatives.length > 0 && onRepeatWorkout && (
+                <div className="mt-5 pt-4 md:order-4 border-t border-slate-200 dark:border-slate-800">
+                  <h3 className="text-sm font-semibold">Or repeat a recent one</h3>
+                  <ul className="mt-1 -mx-2">
+                    {alternatives.map(alt => (
+                      <li key={alt.id}>
+                        <button
+                          type="button"
+                          onClick={() => onRepeatWorkout(alt.workout)}
+                          className="w-full min-h-11 px-2 py-1.5 flex items-center gap-3 rounded-xl text-sm font-medium text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 active:bg-slate-200 dark:active:bg-slate-700 transition-colors duration-150 cursor-pointer"
+                        >
+                          <RotateCcw className={`w-4 h-4 shrink-0 ${muted}`} />
+                          <span className="min-w-0 wrap-anywhere">{alt.label}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
           </section>
 
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-3 gap-2 max-md:mt-3">
             <button
               id="fitbod-blank-workout-btn"
               onClick={onStartEmptyWorkout}

@@ -1,14 +1,69 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { WorkoutTemplate, Exercise, MuscleId, Workout } from '../../types';
 import { getMuscleBroName } from '../../lib/muscleMath';
 import { EXERCISES_MAP } from '../../lib/exerciseDatabase';
 import { ExerciseSelectorModal } from '../workout/ExerciseSelectorModal';
 import { Pencil, Play, Plus, Search, Trash2 } from 'lucide-react';
 import { Modal } from '../ui/Modal';
-import { repRange } from '../ui/format';
+import { useDiscardQuestion } from '../ui/useDiscardQuestion';
+import { REST_CHOICES, repRange, restText } from '../ui/format';
 import { btn, card, chip, field, iconBtn, label, muted, pageTitle, sectionTitle, selectField } from '../ui/styles';
 
-const REST_CHOICES = [60, 90, 120, 180, 300];
+const restFromText = (text: string) => Math.max(30, parseInt(text) || 90);
+
+/** The rest of one exercise: a length from the list, or "Other" with the seconds typed in */
+const RestField: React.FC<{ id: string; value: number; onChange: (seconds: number) => void }> = ({ id, value, onChange }) => {
+  // What is in the seconds field, or null while a length from the list is chosen
+  const [typed, setTyped] = useState<string | null>(null);
+  return (
+    <div className="max-sm:col-span-2 max-sm:flex gap-3">
+      <div className="min-w-0 flex-1">
+        <label htmlFor={id}>Rest</label>
+        <select
+          id={id}
+          value={typed === null ? value : 'other'}
+          onChange={e => {
+            if (e.target.value === 'other') {
+              setTyped(`${value}`);
+              return;
+            }
+            setTyped(null);
+            onChange(Number(e.target.value));
+          }}
+          className={`${selectField} mt-1 font-semibold tabular-nums`}
+        >
+          {/* A stored rest can be one that isn't in the list */}
+          {[...new Set([...REST_CHOICES, value])].sort((a, b) => a - b).map(seconds => (
+            <option key={seconds} value={seconds}>{restText(seconds)}</option>
+          ))}
+          <option value="other">Other</option>
+        </select>
+      </div>
+      {typed !== null && (
+        <div className="w-24 shrink-0 sm:w-full sm:mt-2">
+          <label htmlFor={`${id}-seconds`}>Seconds</label>
+          <input
+            id={`${id}-seconds`}
+            type="number"
+            inputMode="numeric"
+            min="30"
+            aria-label="Rest in seconds"
+            autoFocus
+            value={typed}
+            onFocus={e => e.target.select()}
+            onChange={e => {
+              setTyped(e.target.value);
+              onChange(restFromText(e.target.value));
+            }}
+            // The field itself is only corrected once it is left: "4" can be the start of 45
+            onBlur={() => setTyped(`${restFromText(typed)}`)}
+            className={`${field} mt-1 px-1 text-center font-semibold tabular-nums`}
+          />
+        </div>
+      )}
+    </div>
+  );
+};
 
 interface TemplatesViewProps {
   templates: WorkoutTemplate[];
@@ -34,7 +89,10 @@ export const TemplatesView: React.FC<TemplatesViewProps> = ({
   const [templateName, setTemplateName] = useState('');
   const [templateDescription, setTemplateDescription] = useState('');
   const [templateCategory, setTemplateCategory] = useState<string>('custom');
+  const nextKey = useRef(0);
   const [templateExercises, setTemplateExercises] = useState<Array<{
+    /** Only for this window: keeps each row's own state when another one is removed */
+    key: number;
     exerciseId: string;
     exerciseName: string;
     targetSets: number;
@@ -42,6 +100,14 @@ export const TemplatesView: React.FC<TemplatesViewProps> = ({
     repMax: number;
     restSeconds: number;
   }>>([]);
+  // What the window opened with, to tell whether something really changed
+  const [openedWith, setOpenedWith] = useState('');
+  const formText = (name: string, description: string, category: string, exercises: typeof templateExercises) =>
+    JSON.stringify([name.trim(), description.trim(), category, exercises.map(({ key, ...exercise }) => exercise)]);
+  const { tryToClose, question } = useDiscardQuestion(
+    isModalOpen && formText(templateName, templateDescription, templateCategory, templateExercises) !== openedWith,
+    () => setIsModalOpen(false)
+  );
   const [showExerciseSelector, setShowExerciseSelector] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
@@ -89,6 +155,7 @@ export const TemplatesView: React.FC<TemplatesViewProps> = ({
     setTemplateDescription('');
     setTemplateCategory('custom');
     setTemplateExercises([]);
+    setOpenedWith(formText('', '', 'custom', []));
     setIsModalOpen(true);
   };
 
@@ -97,16 +164,17 @@ export const TemplatesView: React.FC<TemplatesViewProps> = ({
     setTemplateName(tpl.name || '');
     setTemplateDescription(tpl.description || '');
     setTemplateCategory(tpl.category || 'custom');
-    setTemplateExercises(
-      (tpl.exercises || []).map(e => ({
-        exerciseId: e.exerciseId,
-        exerciseName: e.exerciseName,
-        targetSets: e.targetSets || e.sets || 3,
-        repMin: e.repMin || 8,
-        repMax: e.repMax || 12,
-        restSeconds: e.restSeconds || 90
-      }))
-    );
+    const exercises = (tpl.exercises || []).map(e => ({
+      key: nextKey.current++,
+      exerciseId: e.exerciseId,
+      exerciseName: e.exerciseName,
+      targetSets: e.targetSets || e.sets || 3,
+      repMin: e.repMin || 8,
+      repMax: e.repMax || 12,
+      restSeconds: e.restSeconds || 90
+    }));
+    setTemplateExercises(exercises);
+    setOpenedWith(formText(tpl.name || '', tpl.description || '', tpl.category || 'custom', exercises));
     setIsModalOpen(true);
   };
 
@@ -114,6 +182,7 @@ export const TemplatesView: React.FC<TemplatesViewProps> = ({
     setTemplateExercises(prev => [
       ...prev,
       {
+        key: nextKey.current++,
         exerciseId: ex.id,
         exerciseName: ex.name,
         targetSets: 3,
@@ -166,8 +235,8 @@ export const TemplatesView: React.FC<TemplatesViewProps> = ({
         exerciseName: e.exerciseName,
         sets: e.targetSets,
         targetSets: e.targetSets,
-        repMin: e.repMin,
-        repMax: e.repMax,
+        repMin: Math.min(e.repMin, e.repMax),
+        repMax: Math.max(e.repMin, e.repMax),
         restSeconds: e.restSeconds
       }))
     };
@@ -235,7 +304,7 @@ export const TemplatesView: React.FC<TemplatesViewProps> = ({
                   <li key={idx} className="flex justify-between gap-3 py-1">
                     <span className="min-w-0 truncate" title={e.exerciseName}>{e.exerciseName}</span>
                     <span className={`shrink-0 tabular-nums ${muted}`}>
-                      {e.targetSets || e.sets || 3} × {repRange(e.repMin || 8, e.repMax || 12)}
+                      {e.targetSets || e.sets || 3} × {repRange(e.repMin || 8, e.repMax || 12)} reps
                     </span>
                   </li>
                 ))}
@@ -300,10 +369,10 @@ export const TemplatesView: React.FC<TemplatesViewProps> = ({
         <Modal
           title={editingTemplateId ? 'Edit routine' : 'New routine'}
           size="lg"
-          onClose={() => setIsModalOpen(false)}
+          onClose={tryToClose}
           footer={
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setIsModalOpen(false)} className={`${btn.quiet} min-h-11`}>
+              <button type="button" onClick={tryToClose} className={`${btn.quiet} min-h-11`}>
                 Cancel
               </button>
               <button
@@ -365,7 +434,7 @@ export const TemplatesView: React.FC<TemplatesViewProps> = ({
           <h3 className={`${sectionTitle} mt-6`}>Exercises</h3>
           <div className="divide-y divide-slate-200 dark:divide-slate-800">
             {templateExercises.map((e, idx) => (
-              <section key={idx} className="py-3" aria-label={e.exerciseName}>
+              <section key={e.key} className="py-3" aria-label={e.exerciseName}>
                 <div className="flex items-center justify-between gap-2">
                   <h4 className="text-sm font-semibold wrap-anywhere">{e.exerciseName}</h4>
                   <button
@@ -378,7 +447,7 @@ export const TemplatesView: React.FC<TemplatesViewProps> = ({
                     <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
-                <div className={`grid grid-cols-[1fr_2fr_1.25fr] gap-3 text-xs ${muted}`}>
+                <div className={`grid grid-cols-[1fr_2fr] sm:grid-cols-[1fr_2fr_1.5fr] gap-3 text-xs ${muted}`}>
                   <label>
                     Sets
                     <input
@@ -393,7 +462,7 @@ export const TemplatesView: React.FC<TemplatesViewProps> = ({
                     />
                   </label>
                   <div>
-                    Reps, from and to
+                    Reps
                     <div className="mt-1 flex items-center gap-1.5">
                       <input
                         type="number"
@@ -404,9 +473,10 @@ export const TemplatesView: React.FC<TemplatesViewProps> = ({
                         value={e.repMin}
                         onFocus={ev => ev.target.select()}
                         onChange={ev => handleUpdateExerciseParam(idx, 'repMin', Math.max(1, parseInt(ev.target.value) || 1))}
+                        onBlur={() => e.repMin > e.repMax && handleUpdateExerciseParam(idx, 'repMax', e.repMin)}
                         className={numberField}
                       />
-                      <span aria-hidden="true">-</span>
+                      <span>to</span>
                       <input
                         type="number"
                         inputMode="numeric"
@@ -416,41 +486,16 @@ export const TemplatesView: React.FC<TemplatesViewProps> = ({
                         value={e.repMax}
                         onFocus={ev => ev.target.select()}
                         onChange={ev => handleUpdateExerciseParam(idx, 'repMax', Math.max(1, parseInt(ev.target.value) || 1))}
+                        onBlur={() => e.repMax < e.repMin && handleUpdateExerciseParam(idx, 'repMin', e.repMax)}
                         className={numberField}
                       />
                     </div>
                   </div>
-                  <label>
-                    Rest, sec
-                    <input
-                      type="number"
-                      inputMode="numeric"
-                      step="15"
-                      min="30"
-                      max="600"
-                      value={e.restSeconds}
-                      onFocus={ev => ev.target.select()}
-                      onChange={ev => handleUpdateExerciseParam(idx, 'restSeconds', Math.max(30, parseInt(ev.target.value) || 90))}
-                      className={`${numberField} mt-1`}
-                    />
-                  </label>
-                </div>
-                <div className="mt-2 grid grid-cols-5 gap-1" role="group" aria-label={`Rest for ${e.exerciseName}`}>
-                  {REST_CHOICES.map(s => (
-                    <button
-                      key={s}
-                      type="button"
-                      aria-pressed={e.restSeconds === s}
-                      onClick={() => handleUpdateExerciseParam(idx, 'restSeconds', s)}
-                      className={`min-h-10 rounded-lg text-sm font-medium transition-colors duration-150 cursor-pointer ${
-                        e.restSeconds === s
-                          ? 'bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-400'
-                          : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      {s >= 120 ? `${s / 60} min` : `${s}s`}
-                    </button>
-                  ))}
+                  <RestField
+                    id={`routine-rest-${idx}`}
+                    value={e.restSeconds}
+                    onChange={seconds => handleUpdateExerciseParam(idx, 'restSeconds', seconds)}
+                  />
                 </div>
               </section>
             ))}
@@ -461,6 +506,7 @@ export const TemplatesView: React.FC<TemplatesViewProps> = ({
           <button type="button" onClick={() => setShowExerciseSelector(true)} className={`${btn.secondary} mt-3 w-full`}>
             <Plus className="w-4 h-4" /> Add exercise
           </button>
+          {question}
         </Modal>
       )}
 

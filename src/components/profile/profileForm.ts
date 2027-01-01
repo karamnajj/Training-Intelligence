@@ -4,7 +4,6 @@ import { MuscleId, UserProfile } from '../../types';
 export interface ProfileFormValues {
   name: string;
   birthday: string;
-  weightUnit: 'kg' | 'lbs';
   experienceLevel: UserProfile['experienceLevel'];
   trainingDaysPerWeek: number;
   primaryGoal: UserProfile['primaryGoal'];
@@ -40,7 +39,6 @@ export function profileFormValues(profile: UserProfile, edits: ProfileEdits, dev
   return {
     name: profile.name || '',
     birthday: profile.birthday || '',
-    weightUnit: profile.weightUnit || 'kg',
     experienceLevel: profile.experienceLevel || 'intermediate',
     trainingDaysPerWeek: profile.trainingDaysPerWeek || 4,
     primaryGoal: profile.primaryGoal || 'hypertrophy',
@@ -60,7 +58,6 @@ export function changedProfileFields(profile: UserProfile, edits: ProfileEdits):
   const out: Partial<UserProfile> = { ...changes };
   if (edits.name !== undefined) out.name = edits.name.trim();
   if (edits.birthday !== undefined) out.birthday = edits.birthday.trim();
-  if (edits.weightUnit) out.preferredUnit = edits.weightUnit;
   if (focusMuscles) out.focusMuscles = withMuscleEdits(profile.focusMuscles || [], focusMuscles);
   return out;
 }

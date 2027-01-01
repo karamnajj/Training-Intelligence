@@ -22,9 +22,9 @@ describe('profile form', () => {
 
   it('opened before the real profile arrived: untouched fields refresh, edits stay', () => {
     const edits: ProfileEdits = { name: 'Sammy' };
-    expect(show(standIn, edits)).toMatchObject({ name: 'Sammy', primaryGoal: 'hypertrophy', weightUnit: 'kg' });
+    expect(show(standIn, edits)).toMatchObject({ name: 'Sammy', primaryGoal: 'hypertrophy' });
     expect(show(real, edits)).toEqual({ ...show(real), name: 'Sammy' });
-    expect(show(real, edits)).toMatchObject({ primaryGoal: 'strength', trainingDaysPerWeek: 6, weightUnit: 'lbs', themePalette: 'cyan' });
+    expect(show(real, edits)).toMatchObject({ primaryGoal: 'strength', trainingDaysPerWeek: 6, themePalette: 'cyan' });
   });
 
   it('saving after that replaces only the edited field', () => {
@@ -73,8 +73,14 @@ describe('profile form', () => {
     expect(changedProfileFields(standIn, { trainingDaysPerWeek: 4 })).toEqual({ trainingDaysPerWeek: 4 });
   });
 
-  it('keeps both unit fields the same, trims text and allows clearing the birthday', () => {
-    expect(changedProfileFields(real, { weightUnit: 'kg' })).toEqual({ weightUnit: 'kg', preferredUnit: 'kg' });
+  it('TI-3 F1d a stored lbs preference is not shown, not sent and not changed', () => {
+    expect(show(real)).not.toHaveProperty('weightUnit');
+    const changes = changedProfileFields(real, { name: 'Sammy' });
+    expect(changes).toEqual({ name: 'Sammy' });
+    expect({ ...real, ...changes }).toMatchObject({ weightUnit: 'lbs', preferredUnit: 'lbs' });
+  });
+
+  it('trims text and allows clearing the birthday', () => {
     expect(changedProfileFields(real, { name: ' Sam B ', birthday: '' })).toEqual({ name: 'Sam B', birthday: '' });
   });
 

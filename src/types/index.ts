@@ -120,6 +120,13 @@ export interface WorkoutSet {
   prType?: 'weight' | 'reps' | 'both';
 }
 
+/** What to aim for. Only on a workout in progress; never in a finished one. */
+export interface ExerciseTarget {
+  repMin: number;
+  repMax: number;
+  weightKg?: number;
+}
+
 export interface WorkoutExercise {
   id: string;
   exerciseId: string;
@@ -128,6 +135,7 @@ export interface WorkoutExercise {
   notes?: string;
   targetRestSeconds?: number;
   isBodyweight?: boolean;
+  target?: ExerciseTarget;
 }
 
 export interface Workout {
@@ -251,12 +259,25 @@ export interface AIWorkoutPlan {
   }>;
 }
 
+/** What the AI is asked to make a workout from */
+export interface PlanRequest {
+  focus: string;
+  durationMinutes: number;
+  equipment: string;
+  /** What the athlete typed in the coach chat. The AI follows it over the fields above. */
+  request?: string;
+  /** The length was asked for by itself, so the plan gets exactly that */
+  exactDuration?: boolean;
+}
+
 export interface AIMessage {
   id: string;
   sender: 'user' | 'assistant';
   timestamp: string;
   text: string;
   recommendedWorkout?: AIWorkoutPlan;
+  /** What that plan was asked for with, so "Make it 45 minutes" keeps the rest. Missing in older chats. */
+  planRequest?: PlanRequest;
   referencedMuscles?: MuscleId[];
   suggestedActions?: string[];
 }

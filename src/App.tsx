@@ -18,6 +18,7 @@ import { computePersonalRecords, sortWorkoutsNewestFirst } from './lib/personalR
 import { EXERCISES_MAP, isBodyweightExercise } from './lib/exerciseDatabase';
 import { auth, subscribeToFirebaseAuth } from './lib/firebase';
 import {
+  allSessionsStored,
   getActiveWorkoutSession,
   clearActiveWorkoutSession,
   assertSessionOwner,
@@ -48,14 +49,16 @@ import { ProfileModal } from './components/profile/ProfileModal';
 import { AuthModal } from './components/auth/AuthModal';
 import { WelcomeAuthView } from './components/auth/WelcomeAuthView';
 import { ReplaceWorkoutModal } from './components/workout/ReplaceWorkoutModal';
+import { ResumeBar, useRestSignal } from './components/workout/ResumeBar';
 import { hasLoggedOrEditedSets, rememberStartingSets } from './components/workout/workoutInProgress';
 import { ThemePaletteModal } from './components/theme/ThemePaletteModal';
 import { AuthUser } from './types';
 import { formatAthleteName } from './lib/nameUtils';
 import { initGA, trackPageView, trackWorkoutStarted, trackWorkoutCompleted } from './lib/analytics';
 import { initNativeApp } from './lib/nativeBridge';
+import { setsOf } from './lib/workoutCounts';
 import { DEFAULT_USER_PROFILE } from './lib/seedData';
-import { ThemePaletteId, getSavedThemePalette, applyThemePalette } from './lib/theme';
+import { ThemePaletteId, applyThemePalette, getSavedColorMode, getSavedThemePalette, saveColorMode } from './lib/theme';
 import {
   applyTrainingGoal,
   buildPlanFromPreviousWorkout,
@@ -64,7 +67,7 @@ import {
   readWorkoutPreference,
   recordWorkoutChoice,
   rememberLastSuggestedWorkout,
-  suggestWorkoutName
+  repeatName
 } from './lib/workoutRecommendation';
 
 // Icons
@@ -84,7 +87,6 @@ import {
   MessageCircle,
   Moon,
   Palette,
-  Play,
   Plus,
   RefreshCw,
   Settings,
@@ -94,6 +96,8 @@ import {
   X
 } from 'lucide-react';
 import { Menu } from './components/ui/Menu';
+import { Modal, closeFrontWindow } from './components/ui/Modal';
+import { exercisesFromPlan, targetMusclesOf } from './components/workout/exerciseTarget';
 import { btn, iconBtn, muted } from './components/ui/styles';
 
 const LOADING_NOTE = (text: string) => (
@@ -127,7 +131,6 @@ const SYNC_STATUS: Record<SyncState, { label: string; icon: typeof Cloud; tone: 
 
 interface WorkoutStart {
   name: string;
-  notes?: string;
   exercises: WorkoutExercise[];
   /** Analytics: name and source, when this kind of start is tracked */
   tracked?: [name: string, source: string];
@@ -199,7 +202,12 @@ export function App() {
   const [pendingStart, setPendingStart] = useState<{ next: WorkoutStart; currentName: string } | null>(null);
   const [showPaletteModal, setShowPaletteModal] = useState(false);
   const [currentPalette, setCurrentPalette] = useState<ThemePaletteId>(() => getSavedThemePalette());
-  const [isDarkMode, setIsDarkMode] = useState(true);
+  // Dark until someone chooses light. index.html paints the same choice before this runs.
+  const [isDarkMode, setIsDarkMode] = useState(() => getSavedColorMode() !== 'light');
+  const toggleColorMode = () => {
+    saveColorMode(isDarkMode ? 'light' : 'dark');
+    setIsDarkMode(!isDarkMode);
+  };
   const [isLoading, setIsLoading] = useState(true);
   const [isManualSyncing, setIsManualSyncing] = useState(false);
 
@@ -330,46 +338,20 @@ export function App() {
     if (uid && title && loadedForUserRef.current === uid) rememberLastSuggestedWorkout(uid, title);
   }, [currentUser?.id, isLoading, recommendationRadar?.suggestedFocusToday?.title]);
 
-  // Native Capacitor Bridge initialization (Android back button, status bar, splash screen)
+  // Android back: closes what is in front, then goes to Body, then leaves the app
+  const closeWorkoutPopupRef = useRef<(() => boolean) | null>(null);
+  const handleBackRef = useRef<() => boolean>(() => false);
+  handleBackRef.current = () => {
+    if (closeFrontWindow() || closeWorkoutPopupRef.current?.()) return true;
+    if (activeTab === 'dashboard') return false;
+    if (activeTab === 'workout') setPersistedSession(getActiveWorkoutSession(currentUser?.id));
+    setActiveTab('dashboard');
+    return true;
+  };
+  // Once only: every call adds another listener for the back button, and an old one would answer too
   useEffect(() => {
-    initNativeApp(() => {
-      if (pendingStart) {
-        setPendingStart(null);
-        return true;
-      }
-      if (showProfileModal) {
-        setShowProfileModal(false);
-        return true;
-      }
-      if (showPaletteModal) {
-        setShowPaletteModal(false);
-        return true;
-      }
-      if (showMusclePickerToStart) {
-        setShowMusclePickerToStart(false);
-        return true;
-      }
-      if (showMobileWorkoutMenu) {
-        setShowMobileWorkoutMenu(false);
-        return true;
-      }
-      if (showAuthModal) {
-        setShowAuthModal(false);
-        return true;
-      }
-      if (activeTab === 'workout') {
-        setPersistedSession(getActiveWorkoutSession(currentUser?.id));
-        setActiveTab('dashboard');
-        return true;
-      }
-      if (activeTab !== 'dashboard') {
-        setActiveTab('dashboard');
-        return true;
-      }
-      return false;
-    });
-  }, [pendingStart, showProfileModal, showPaletteModal, showMusclePickerToStart, showMobileWorkoutMenu, showAuthModal, activeTab, currentUser?.id]);
-
+    initNativeApp(() => handleBackRef.current());
+  }, []);
 
   // Fetch the screens that haven't been opened yet, so they also work offline
   useEffect(() => preloadScreens(ALL_SCREENS, forgetReload), []);
@@ -377,17 +359,20 @@ export function App() {
 
   // A screen that can't be fetched while the server answers: usually a new release has replaced
   // the files this tab knows. Reload then, but only when that can't lose anything.
-  const canReloadRef = useRef(false);
-  canReloadRef.current = Boolean(
-    currentUser &&
-      currentUser.id !== GUEST_USER_ID && // the demo lives in this tab only
-      syncState === 'saved' &&
-      (!activeWorkoutData || getActiveWorkoutSession(currentUser.id))
-  );
+  const canReloadRef = useRef<() => boolean>(() => false);
+  // Asked at the moment of reloading: the browser may have started refusing storage since the last draw
+  canReloadRef.current = () =>
+    Boolean(
+      currentUser &&
+        currentUser.id !== GUEST_USER_ID && // the demo lives in this tab only
+        syncState === 'saved' &&
+        (!activeWorkoutData || getActiveWorkoutSession(currentUser.id)) &&
+        allSessionsStored()
+    );
   const handleScreenFailed = useCallback(async (byHand: boolean) => {
     const release = await checkRelease();
     if (release === 'unreachable' || (release === 'same' && !byHand)) return;
-    if (canReloadRef.current && !hasTypedText()) reloadOnce();
+    if (canReloadRef.current() && !hasTypedText()) reloadOnce();
   }, []);
 
   // Google Analytics 4 (GA4) - Initialize tag on mount
@@ -456,20 +441,28 @@ export function App() {
   // Periodic check for active workout session to keep floating banner in sync
   useEffect(() => {
     const checkActiveSession = () => {
-      setPersistedSession(getActiveWorkoutSession(currentUser?.id));
+      const session = getActiveWorkoutSession(currentUser?.id);
+      // The bar reads the times itself; here only which workout it is matters
+      setPersistedSession(prev => (prev && prev.id === session?.id && prev.userId === session.userId ? prev : session));
     };
     checkActiveSession();
     const interval = setInterval(checkActiveSession, 2000);
     return () => clearInterval(interval);
   }, [activeTab, currentUser?.id]);
 
+  // Rest over: one signal, whether the workout is open or minimised
+  useRestSignal(currentUser?.id);
+
   // Warn if user attempts to refresh or close tab during an ongoing workout
   useEffect(() => {
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
       const activeSession = getActiveWorkoutSession(currentUser?.id);
-      if (activeSession && activeSession.id) {
+      // Also after signing out, while someone's newest copy is only in memory
+      if (activeSession?.id || !allSessionsStored()) {
         e.preventDefault();
-        e.returnValue = 'You have a workout in progress. Reloading will resume your session.';
+        e.returnValue = allSessionsStored()
+          ? 'You have a workout in progress. Reloading will resume your session.'
+          : "Your workout in progress isn't stored on this device. Reloading will lose it.";
         return e.returnValue;
       }
     };
@@ -509,7 +502,6 @@ export function App() {
     const newSession = createAndSaveActiveSession({
       userId: currentUser.id,
       name: next.name,
-      notes: next.notes,
       startedAt: new Date().toISOString(),
       exercises: next.exercises
     });
@@ -546,59 +538,20 @@ export function App() {
   };
 
   const handleStartTemplate = (template: WorkoutTemplate) => {
-    const exercises: WorkoutExercise[] = template.exercises.map((e, idx) => {
-      const isBW = isBodyweightExercise(e.exerciseId, e.exerciseName);
-      return {
-        id: `we_${Date.now()}_${idx}`,
-        exerciseId: e.exerciseId,
-        exerciseName: e.exerciseName,
-        targetRestSeconds: e.restSeconds,
-        isBodyweight: isBW,
-        sets: Array.from({ length: e.targetSets || e.sets || 3 }).map((_, sIdx) => ({
-          id: `s_${Date.now()}_${idx}_${sIdx}`,
-          setNumber: sIdx + 1,
-          type: 'normal',
-          weightKg: 0,
-          reps: 0,
-          isBodyweight: isBW,
-          completed: false
-        }))
-      };
-    });
     startWorkout({
       name: template.name,
       tracked: [template.name, template.id],
       choice: { name: template.name, musclesTrained: [] },
-      exercises
+      exercises: exercisesFromPlan(template.exercises)
     });
   };
 
   const handleStartGeneratedPlan = (plan: AIWorkoutPlan, tracked?: WorkoutStart['tracked']) => {
-    const exercises: WorkoutExercise[] = plan.exercises.map((e, idx) => {
-      const isBW = isBodyweightExercise(e.exerciseId, e.exerciseName);
-      return {
-        id: `we_${Date.now()}_${idx}`,
-        exerciseId: e.exerciseId,
-        exerciseName: e.exerciseName,
-        targetRestSeconds: e.restSeconds,
-        isBodyweight: isBW,
-        sets: Array.from({ length: e.sets || 3 }).map((_, sIdx) => ({
-          id: `s_${Date.now()}_${idx}_${sIdx}`,
-          setNumber: sIdx + 1,
-          type: 'normal',
-          isBodyweight: isBW,
-          weightKg: 0,
-          reps: 0,
-          completed: false
-        }))
-      };
-    });
     startWorkout({
       name: plan.name,
       tracked,
       choice: { name: plan.name, musclesTrained: [] },
-      notes: plan.rationale,
-      exercises
+      exercises: exercisesFromPlan(plan.exercises)
     });
   };
 
@@ -653,21 +606,9 @@ export function App() {
     const exercises = (workout.exercises || []).map((e: any) => {
       const isBWCompatible = isBodyweightExercise(e.exerciseId, e.exerciseName);
       const isBW = isBWCompatible ? (e.isBodyweight ?? true) : false;
-      const rawSets: any[] = Array.isArray(e.sets)
-        ? e.sets
-        : (typeof e.sets === 'number'
-          ? Array.from({ length: e.sets }).map((_, sIdx) => ({
-              id: `s_${Date.now()}_${sIdx}`,
-              setNumber: sIdx + 1,
-              type: 'normal',
-              isBodyweight: isBW,
-              weightKg: 0,
-              reps: 0,
-              completed: false
-            }))
-          : (e.sets && typeof e.sets === 'object'
-            ? Object.values(e.sets)
-            : []));
+      // An old workout that stored only how many sets there were repeats with that many empty ones
+      const onlyCount = typeof e.sets !== 'object';
+      const rawSets = setsOf(e).map((s, n) => (onlyCount ? { ...s, setNumber: n + 1, weightKg: 0, reps: 0 } : s));
       return {
         ...e,
         isBodyweight: isBW,
@@ -688,7 +629,7 @@ export function App() {
       };
     });
     startWorkout({
-      name: `${workout.name} (Repeat)`,
+      name: repeatName(workout.name),
       choice: workout,
       exercises
     });
@@ -698,12 +639,6 @@ export function App() {
   // device immediately and uploaded in the background (with a local backup until confirmed).
   const handleFinishActiveWorkout = async (finishedWorkout: Workout) => {
     const ownerId = finishedWorkout.userId || '';
-    // Auto-name blank sessions using previous workout names first, then concise split style
-    const earlierWorkouts = workouts.filter(w => w.id !== finishedWorkout.id);
-    if (isGenericWorkoutName(finishedWorkout.name) && Array.isArray(finishedWorkout.exercises) && finishedWorkout.exercises.length > 0) {
-      finishedWorkout.name = suggestWorkoutName(finishedWorkout.exercises, earlierWorkouts, EXERCISES_MAP);
-    }
-
     let saved: Workout;
     try {
       assertSessionOwner(ownerId, signedInId());
@@ -717,7 +652,7 @@ export function App() {
     }
 
     // Learn from the completed workout (including when it wasn't the suggested one)
-    const lastCompletedBefore = earlierWorkouts.find(w => !!w.completedAt && !isGenericWorkoutName(w.name));
+    const lastCompletedBefore = workouts.find(w => w.id !== finishedWorkout.id && !!w.completedAt && !isGenericWorkoutName(w.name));
     recordWorkoutChoice(
       ownerId,
       finishedWorkout,
@@ -746,7 +681,8 @@ export function App() {
     try {
       await api.saveWorkout(updatedWorkout);
     } catch (err: any) {
-      setSyncNotice(`Couldn't update workout: ${err?.message || 'unknown error'}`);
+      const nextStep = err?.name === 'NotKeptError' ? ', then edit it again. Until then the change is only on this page.' : '';
+      setSyncNotice(`Couldn't update workout: ${err?.message || 'unknown error'}${nextStep}`);
     }
   };
 
@@ -868,6 +804,7 @@ export function App() {
             setPersistedSession(getActiveWorkoutSession(currentUser?.id));
             setActiveTab('dashboard');
           }}
+          closePopupRef={closeWorkoutPopupRef}
         />}
       </ScreenSlot>
     ) : null;
@@ -880,7 +817,7 @@ export function App() {
       <WelcomeAuthView
         onAuthSuccess={handleAuthSuccess}
         isDarkMode={isDarkMode}
-        onToggleTheme={() => setIsDarkMode(!isDarkMode)}
+        onToggleTheme={toggleColorMode}
       />
     );
   }
@@ -889,9 +826,9 @@ export function App() {
   const isGuest = currentUser?.id === GUEST_USER_ID;
   const sync = SYNC_STATUS[isManualSyncing ? 'saving' : syncState];
   const hasRunningWorkout = Boolean(persistedSession && persistedSession.userId === currentUser?.id);
-  // The Body tab has these same actions on the page. With a workout running, the Resume bar is there instead.
   const isCoachChat = activeTab === 'ai' && coachView === 'chat';
-  const showFloatingWorkoutButton = activeTab !== 'dashboard' && !hasRunningWorkout;
+  // Phones. The Body tab has these same actions on the page; with a workout running, the Resume bar is there instead.
+  const showStartButton = activeTab !== 'dashboard' && activeTab !== 'workout' && !hasRunningWorkout;
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans">
@@ -903,10 +840,10 @@ export function App() {
             className="flex items-center gap-2.5 min-h-11 pr-1 rounded-xl cursor-pointer shrink-0"
             onClick={() => setActiveTab('dashboard')}
           >
-            <span className="w-9 h-9 rounded-xl bg-blue-600 flex items-center justify-center text-white shrink-0">
+            <span className="max-[374px]:hidden w-9 h-9 rounded-xl bg-blue-600 flex items-center justify-center text-white shrink-0">
               <Dumbbell className="w-5 h-5" />
             </span>
-            <span className="text-base font-bold tracking-tight whitespace-nowrap">Training Intelligence</span>
+            <span className="text-base max-[374px]:text-sm font-bold tracking-tight whitespace-nowrap">Training Intelligence</span>
           </button>
 
           <nav
@@ -948,12 +885,25 @@ export function App() {
             <button
               id="global-start-workout-btn"
               onClick={handleStartBlankWorkout}
-              className={`${btn.primary} min-h-10 max-sm:hidden shrink-0`}
-              aria-label="Start workout"
+              className={`${btn.primary} min-h-10 max-md:hidden shrink-0`}
             >
               <Plus className="w-4 h-4" />
-              <span className="sm:max-md:hidden">Start workout</span>
+              Blank workout
             </button>
+
+            {showStartButton && (
+              <button
+                id="mobile-start-workout-btn"
+                type="button"
+                onClick={() => setShowMobileWorkoutMenu(true)}
+                className={`${btn.primary} md:hidden w-11 px-0! shrink-0`}
+                aria-label="Start a workout"
+                aria-haspopup="dialog"
+                title="Start a workout"
+              >
+                <Plus className="w-5 h-5" />
+              </button>
+            )}
 
             <Menu
               id="account-menu-btn"
@@ -990,7 +940,7 @@ export function App() {
                   id: 'theme-toggle-btn',
                   label: isDarkMode ? 'Light mode' : 'Dark mode',
                   icon: isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />,
-                  onSelect: () => setIsDarkMode(!isDarkMode)
+                  onSelect: toggleColorMode
                 },
                 {
                   id: 'athlete-account-btn',
@@ -1016,7 +966,7 @@ export function App() {
       {/* The space at the end lets the last control scroll clear of what floats above the tab bar */}
       <main
         className={`flex-1 max-w-7xl w-full mx-auto px-4 sm:px-8 pt-4 sm:pt-8 md:pb-12 ${
-          hasRunningWorkout ? 'pb-28 md:pb-28' : isCoachChat ? 'pb-4' : showFloatingWorkoutButton ? 'pb-24' : 'pb-6'
+          hasRunningWorkout ? 'pb-28 md:pb-28' : isCoachChat ? 'pb-4' : 'pb-6'
         }`}
       >
         {syncNotice && (
@@ -1049,6 +999,7 @@ export function App() {
                   if (match) handleStartTemplate(match);
                 }}
                 onRepeatWorkout={handleRepeatWorkout}
+                workoutRunning={hasRunningWorkout}
                 onNavigateToAI={() => setActiveTab('ai')}
                 onNavigateToHistory={() => setActiveTab('history')}
                 onNavigateToAnalytics={() => setActiveTab('analytics')}
@@ -1072,7 +1023,7 @@ export function App() {
                     category: 'custom',
                     estimatedMinutes: plan.durationMinutes,
                     estimatedDurationMinutes: plan.durationMinutes,
-                    targetMuscles: ['pectoralis_major', 'anterior_deltoid'],
+                    targetMuscles: targetMusclesOf(plan.exercises),
                     exercises: plan.exercises.map(e => ({
                       exerciseId: e.exerciseId,
                       exerciseName: e.exerciseName,
@@ -1134,115 +1085,68 @@ export function App() {
         )}
       </main>
 
-      {/* Floating Workout button and its menu (phones). In the chat it sits above the message box. */}
-      {showFloatingWorkoutButton && (
-        <div
-          className={`md:hidden fixed right-4 z-40 flex flex-col items-end ${
-            isCoachChat ? 'bottom-[calc(9.5rem+var(--safe-area-bottom))]' : 'bottom-[calc(4.5rem+var(--safe-area-bottom))]'
-          }`}
+      {/* What the start button in the top bar opens (phones) */}
+      {showMobileWorkoutMenu && (
+        <Modal
+          title="Start a workout"
+          size="sm"
+          dismissible
+          closeId="close-mobile-workout-popup-btn"
+          bodyClassName="px-2 pb-3"
+          onClose={() => setShowMobileWorkoutMenu(false)}
         >
-          {showMobileWorkoutMenu && (
-            <>
-              <div className="modal-backdrop fixed inset-0 bg-slate-950/60 z-40" onClick={() => setShowMobileWorkoutMenu(false)} />
-              <div
-                id="mobile-workout-popup-menu"
-                className="modal-panel relative z-50 mb-3 w-72 p-2 bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800"
-              >
-                <div className="flex items-center justify-between pl-3">
-                  <h2 className="text-base font-semibold">Start a workout</h2>
-                  <button
-                    id="close-mobile-workout-popup-btn"
-                    onClick={() => setShowMobileWorkoutMenu(false)}
-                    className={iconBtn}
-                    aria-label="Close"
-                  >
-                    <X className="w-5 h-5" />
-                  </button>
-                </div>
-                {[
-                  {
-                    id: 'mobile-popup-ai-btn',
-                    name: 'Suggested workout',
-                    detail: recommendationRadar?.suggestedFocusToday?.title || 'Based on what has recovered',
-                    icon: Sparkles,
-                    onSelect: handleStartRecommendedWorkout
-                  },
-                  {
-                    id: 'mobile-popup-blank-btn',
-                    name: 'Blank workout',
-                    detail: 'Add exercises as you go',
-                    icon: Plus,
-                    onSelect: handleStartBlankWorkout
-                  },
-                  {
-                    id: 'mobile-popup-muscle-btn',
-                    name: 'By muscle',
-                    detail: 'Pick a muscle, then an exercise',
-                    icon: Dumbbell,
-                    onSelect: () => setShowMusclePickerToStart(true)
-                  },
-                  {
-                    id: 'mobile-popup-routines-btn',
-                    name: 'From a routine',
-                    detail: 'Your saved plans',
-                    icon: Bookmark,
-                    onSelect: () => setActiveTab('templates')
-                  }
-                ].map(({ id, name, detail, icon: Icon, onSelect }) => (
-                  <button
-                    key={id}
-                    id={id}
-                    onClick={() => {
-                      setShowMobileWorkoutMenu(false);
-                      onSelect();
-                    }}
-                    className="w-full flex items-center gap-3 min-h-14 px-3 rounded-xl text-left hover:bg-slate-100 dark:hover:bg-slate-800 active:bg-slate-200 dark:active:bg-slate-700 transition-colors duration-150 cursor-pointer"
-                  >
-                    <Icon className="w-5 h-5 shrink-0 text-blue-600 dark:text-blue-400" />
-                    <span className="min-w-0">
-                      <span className="block text-sm font-semibold">{name}</span>
-                      <span className={`block text-xs truncate ${muted}`}>{detail}</span>
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-
-          <button
-            id="mobile-floating-workout-btn"
-            onClick={() => setShowMobileWorkoutMenu(!showMobileWorkoutMenu)}
-            className={`${btn.primary} relative ${showMobileWorkoutMenu ? 'z-50' : ''} min-h-12 px-5 rounded-full! shadow-lg shadow-slate-950/30`}
-            title="Start workout"
-            aria-expanded={showMobileWorkoutMenu}
-          >
-            <Play className="w-4 h-4 fill-current" />
-            Workout
-          </button>
-        </div>
+          {[
+            {
+              id: 'mobile-popup-ai-btn',
+              name: 'Suggested workout',
+              detail: recommendationRadar?.suggestedFocusToday?.title || 'Based on what has recovered',
+              icon: Sparkles,
+              onSelect: handleStartRecommendedWorkout
+            },
+            {
+              id: 'mobile-popup-blank-btn',
+              name: 'Blank workout',
+              detail: 'Add exercises as you go',
+              icon: Plus,
+              onSelect: handleStartBlankWorkout
+            },
+            {
+              id: 'mobile-popup-muscle-btn',
+              name: 'By muscle',
+              detail: 'Pick a muscle, then an exercise',
+              icon: Dumbbell,
+              onSelect: () => setShowMusclePickerToStart(true)
+            },
+            {
+              id: 'mobile-popup-routines-btn',
+              name: 'From a routine',
+              detail: 'Your saved plans',
+              icon: Bookmark,
+              onSelect: () => setActiveTab('templates')
+            }
+          ].map(({ id, name, detail, icon: Icon, onSelect }) => (
+            <button
+              key={id}
+              id={id}
+              type="button"
+              onClick={() => {
+                setShowMobileWorkoutMenu(false);
+                onSelect();
+              }}
+              className="w-full flex items-center gap-3 min-h-14 px-3 rounded-xl text-left hover:bg-slate-100 dark:hover:bg-slate-800 active:bg-slate-200 dark:active:bg-slate-700 transition-colors duration-150 cursor-pointer"
+            >
+              <Icon className="w-5 h-5 shrink-0 text-blue-600 dark:text-blue-400" />
+              <span className="min-w-0">
+                <span className="block text-sm font-semibold">{name}</span>
+                <span className={`block text-xs truncate ${muted}`}>{detail}</span>
+              </span>
+            </button>
+          ))}
+        </Modal>
       )}
 
-      {/* Way back to a workout that is running while another tab is open */}
-      {persistedSession && hasRunningWorkout && (
-        <aside
-          aria-label="Active workout in progress"
-          className="fixed bottom-[calc(4rem+var(--safe-area-bottom))] md:bottom-6 inset-x-2 md:inset-x-0 mx-auto z-40 max-w-lg bg-white dark:bg-slate-800 p-2 pl-4 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3"
-        >
-          <div className="min-w-0">
-            <p className="text-sm font-semibold truncate">{persistedSession.name}</p>
-            <p className={`flex items-center gap-1.5 text-xs ${persistedSession.pausedByInactivity ? 'text-amber-700 dark:text-amber-400' : muted}`}>
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  persistedSession.pausedByInactivity ? 'bg-amber-500' : 'bg-emerald-500 animate-pulse'
-                }`}
-              />
-              {persistedSession.pausedByInactivity ? 'Paused, no activity' : 'Workout in progress'}
-            </p>
-          </div>
-          <button onClick={resumeActiveWorkout} className={`${btn.primary} shrink-0`}>
-            Resume
-          </button>
-        </aside>
+      {hasRunningWorkout && currentUser && (
+        <ResumeBar ownerId={currentUser.id} onResume={resumeActiveWorkout} />
       )}
 
       <nav

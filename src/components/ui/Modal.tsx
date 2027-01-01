@@ -30,7 +30,18 @@ const WIDTH = { sm: 'sm:max-w-sm', md: 'sm:max-w-md', lg: 'sm:max-w-2xl', xl: 's
 const FOCUSABLE = 'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]';
 
 /** Open windows, the last one in front: only that one answers to the keyboard */
-const open: symbol[] = [];
+const open: Array<React.RefObject<{ onClose: () => void; closeDisabled: boolean }>> = [];
+
+/**
+ * What the X of the front window does, for Android's back button. True when a window was open:
+ * back then has nothing else to do, even if that window can't be closed at this moment.
+ */
+export function closeFrontWindow(): boolean {
+  const front = open[open.length - 1]?.current;
+  if (!front) return false;
+  if (!front.closeDisabled) front.onClose();
+  return true;
+}
 
 /** A window over the app: a sheet at the bottom of a phone, centred on anything wider. */
 export const Modal: React.FC<ModalProps> = ({
@@ -58,18 +69,17 @@ export const Modal: React.FC<ModalProps> = ({
   const [focusedBefore] = useState(() => document.activeElement as HTMLElement | null);
   const panelRef = useRef<HTMLDivElement>(null);
   const pressedOutside = useRef(false);
-  const latest = useRef({ onClose, canDismiss: false });
-  latest.current = { onClose, canDismiss: dismissible && !closeDisabled };
+  const latest = useRef({ onClose, closeDisabled, canDismiss: false });
+  latest.current = { onClose, closeDisabled, canDismiss: dismissible && !closeDisabled };
 
   useEffect(() => {
-    const self = Symbol();
-    open.push(self);
+    open.push(latest);
     const panel = panelRef.current;
     // Leaves an autoFocus field alone
     if (panel && !panel.contains(document.activeElement)) panel.focus({ preventScroll: true });
 
     const onKey = (e: KeyboardEvent) => {
-      if (open[open.length - 1] !== self || !panel) return;
+      if (open[open.length - 1] !== latest || !panel) return;
       if (e.key === 'Escape' && latest.current.canDismiss) {
         latest.current.onClose();
       } else if (e.key === 'Tab') {
@@ -90,7 +100,7 @@ export const Modal: React.FC<ModalProps> = ({
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('keydown', onKey);
-      open.splice(open.indexOf(self), 1);
+      open.splice(open.indexOf(latest), 1);
       // Leaves the focus alone if it has already moved on, such as into a window opened from this one
       const at = document.activeElement;
       const isOurs = !at || at === document.body || panel?.contains(at);

@@ -18,6 +18,7 @@ import {
   Auth
 } from 'firebase/auth';
 import { initializeFirestore, connectFirestoreEmulator, terminate, Firestore } from 'firebase/firestore';
+import { connectFirestoreEmulator as connectLiteEmulator, initializeFirestore as initializeLite } from 'firebase/firestore/lite';
 import { initializeApp as initializeAdmin, getApps as adminApps } from 'firebase-admin/app';
 import { getAuth as adminAuthFor } from 'firebase-admin/auth';
 import { getFirestore as adminDbFor } from 'firebase-admin/firestore';
@@ -231,12 +232,15 @@ export async function openApp(serverUrl = 'http://127.0.0.1:9', storage = new Me
   const db = initializeFirestore(app, { ignoreUndefinedProperties: true });
   const [host, port] = FS_HOST.split(':');
   connectFirestoreEmulator(db, host, Number(port));
+  const direct = initializeLite(app, { ignoreUndefinedProperties: true });
+  connectLiteEmulator(direct, host, Number(port));
 
   vi.resetModules();
   vi.stubEnv('VITE_API_BASE_URL', `${serverUrl}/api`);
   vi.doMock('../src/lib/firebase', () => ({
     app,
     db,
+    directDb: () => direct,
     auth,
     firebaseTargetName: 'emulator',
     signInWithGoogle: async () => {
@@ -293,7 +297,7 @@ export const closeAll = async () => {
 };
 
 /** An email/password member with an unverified address, which is what every email user is. */
-export async function newMember(email = `member${++counter}@example.test`, password = 'secret123') {
+export async function newMember(email = `member${++counter}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}@example.test`, password = 'secret123') {
   const u = await adminAuth().createUser({ email, password, emailVerified: false });
   return { uid: u.uid, email, password };
 }

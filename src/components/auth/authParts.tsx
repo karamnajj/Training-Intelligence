@@ -48,7 +48,7 @@ interface OptionRowProps<T> {
   onChange: (value: T) => void;
 }
 
-/** A few short choices side by side, such as kg or lbs */
+/** A few short choices side by side, such as the training days a week */
 export function OptionRow<T extends string | number>({ label, options, value, onChange }: OptionRowProps<T>): React.ReactElement {
   return (
     <div role="group" aria-label={label}>

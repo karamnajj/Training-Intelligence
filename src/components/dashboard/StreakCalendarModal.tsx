@@ -3,6 +3,7 @@ import { Workout, TrainingRadar } from '../../types';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Modal } from '../ui/Modal';
 import { btn, iconBtn, muted } from '../ui/styles';
+import { calendarTotals, toLocalDateKey, trainingDays, workoutsByDay } from './streakCalendar';
 
 const days = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`;
 
@@ -13,15 +14,6 @@ interface StreakCalendarModalProps {
   streakDays: number;
   streakState?: TrainingRadar['streakState'];
   preferredUnit?: 'kg' | 'lbs';
-}
-
-function toLocalDateKey(dateInput: Date | string): string | null {
-  const d = typeof dateInput === 'string' ? new Date(dateInput) : dateInput;
-  if (isNaN(d.getTime())) return null;
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
 }
 
 export const StreakCalendarModal: React.FC<StreakCalendarModalProps> = ({
@@ -49,63 +41,13 @@ export const StreakCalendarModal: React.FC<StreakCalendarModalProps> = ({
     }
   }, [isOpen]);
 
-  // Group workouts by local YYYY-MM-DD
-  const workoutsByDate = useMemo(() => {
-    const map = new Map<string, Workout[]>();
-    for (const w of workouts) {
-      const raw = w.completedAt || w.startedAt;
-      if (!raw) continue;
-      const key = toLocalDateKey(raw);
-      if (!key) continue;
-      const existing = map.get(key);
-      if (existing) {
-        existing.push(w);
-      } else {
-        map.set(key, [w]);
-      }
-    }
-    return map;
-  }, [workouts]);
-
-  // Compute all-time active days and longest streak
-  const { totalActiveDays, bestStreak } = useMemo(() => {
-    const keys = Array.from(workoutsByDate.keys()).sort();
-    if (keys.length === 0) return { totalActiveDays: 0, bestStreak: 0 };
-
-    // Calculate longest streak using the same 1-rest-day-freeze rule
-    const parseKey = (k: string) => {
-      const [y, m, d] = k.split('-').map(Number);
-      return new Date(y, m - 1, d);
-    };
-    const keySet = new Set(keys);
-    let maxStreak = 1;
-    let currentRun = 0;
-
-    const first = parseKey(keys[0]);
-    const last = parseKey(keys[keys.length - 1]);
-    const cursor = new Date(first.getFullYear(), first.getMonth(), first.getDate());
-    let consecutiveMissed = 0;
-
-    while (cursor <= last) {
-      const k = toLocalDateKey(cursor)!;
-      if (keySet.has(k)) {
-        currentRun++;
-        consecutiveMissed = 0;
-        if (currentRun > maxStreak) maxStreak = currentRun;
-      } else {
-        consecutiveMissed++;
-        if (consecutiveMissed >= 2) {
-          currentRun = 0;
-        }
-      }
-      cursor.setDate(cursor.getDate() + 1);
-    }
-
-    return {
-      totalActiveDays: keys.length,
-      bestStreak: Math.max(maxStreak, streakDays)
-    };
-  }, [workoutsByDate, streakDays]);
+  // The list shows every workout; marks and totals count only those with something done
+  const listedByDay = useMemo(() => workoutsByDay(workouts), [workouts]);
+  const trainedByDay = useMemo(() => trainingDays(workouts), [workouts]);
+  const { totalActiveDays, bestStreak } = useMemo(
+    () => calendarTotals(trainedByDay, streakDays),
+    [trainedByDay, streakDays]
+  );
 
   // Build Monday-first calendar cells for viewYear / viewMonth
   const calendarCells = useMemo(() => {
@@ -127,7 +69,7 @@ export const StreakCalendarModal: React.FC<StreakCalendarModalProps> = ({
     for (let i = startOffset - 1; i >= 0; i--) {
       const d = new Date(viewYear, viewMonth, -i);
       const key = toLocalDateKey(d)!;
-      const list = workoutsByDate.get(key) || [];
+      const list = trainedByDay.get(key) || [];
       cells.push({
         date: d,
         dateKey: key,
@@ -143,7 +85,7 @@ export const StreakCalendarModal: React.FC<StreakCalendarModalProps> = ({
     for (let day = 1; day <= daysInMonth; day++) {
       const d = new Date(viewYear, viewMonth, day);
       const key = toLocalDateKey(d)!;
-      const list = workoutsByDate.get(key) || [];
+      const list = trainedByDay.get(key) || [];
       cells.push({
         date: d,
         dateKey: key,
@@ -162,7 +104,7 @@ export const StreakCalendarModal: React.FC<StreakCalendarModalProps> = ({
       for (let i = 1; i <= needed; i++) {
         const d = new Date(viewYear, viewMonth + 1, i);
         const key = toLocalDateKey(d)!;
-        const list = workoutsByDate.get(key) || [];
+        const list = trainedByDay.get(key) || [];
         cells.push({
           date: d,
           dateKey: key,
@@ -176,7 +118,7 @@ export const StreakCalendarModal: React.FC<StreakCalendarModalProps> = ({
     }
 
     return cells;
-  }, [viewYear, viewMonth, workoutsByDate, todayKey]);
+  }, [viewYear, viewMonth, trainedByDay, todayKey]);
 
   const monthStats = useMemo(() => {
     let activeDays = 0;
@@ -224,7 +166,7 @@ export const StreakCalendarModal: React.FC<StreakCalendarModalProps> = ({
     setSelectedDateKey(todayKey);
   };
 
-  const selectedWorkouts = workoutsByDate.get(selectedDateKey) || [];
+  const selectedWorkouts = listedByDay.get(selectedDateKey) || [];
   const selectedDateFormatted = (() => {
     if (!selectedDateKey) return '';
     const [y, m, d] = selectedDateKey.split('-').map(Number);
