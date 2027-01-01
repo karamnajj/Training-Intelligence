@@ -1024,7 +1024,7 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
                 className={`${btn.quiet} min-h-11`}
                 title={`Start a rest of ${restText(90)}`}
               >
-                <Timer className="w-4 h-4 shrink-0 max-[360px]:hidden" />
+                <Timer className={`w-4 h-4 shrink-0 ${isTimerRunning ? 'max-[360px]:hidden' : 'max-[419px]:hidden'}`} />
                 Rest
               </button>
             )}
@@ -1037,7 +1037,7 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
               className={`${btn.quiet} min-h-11`}
               title="Work out which plates to load"
             >
-              <Disc className="w-4 h-4 shrink-0 max-[360px]:hidden" />
+              <Disc className={`w-4 h-4 shrink-0 ${isTimerRunning ? 'max-[360px]:hidden' : 'max-[419px]:hidden'}`} />
               Plates
             </button>
 
